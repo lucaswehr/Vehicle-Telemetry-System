@@ -157,6 +157,40 @@ static void storeValue(uint8_t pid, float v, uint32_t now) {
   }
 }
 
+static void queueLog(uint32_t tMs, uint8_t pid, uint8_t status, const uint8_t* raw, uint8_t n) {
+  if (!logQueue) return;
+  ElmLogItem it;
+  it.tMs = tMs;
+  it.pid = pid;
+  it.status = status;
+  it.nbytes = (status == POLL_LOG_OK) ? n : 0;
+  memset(it.raw, 0, sizeof it.raw);
+  if (it.nbytes) memcpy(it.raw, raw, it.nbytes);
+  if (xQueueSend(logQueue, &it, 0) != pdTRUE) queueDrops++;
+}
+
+// Asks which PIDs the car supports (PIDs 00, 20, 40, 60: each answers with a 32-bit list, and its last bit says
+// whether the next list exists). Prints them and logs each answer as an ordinary OBD record, so the answer is
+// also in the trip file. Runs once, the first time the car answers; it does not touch the polling counters.
+static void probeSupportedPids() {
+  Serial.print("ELM: PIDs this car supports:");
+  bool any = false;
+  for (uint8_t base = 0x00; base <= 0x60; base += 0x20) {
+    PollRequest req = {PollKind::PID, base};
+    Result r = doRequest(req, true);
+    queueLog(millis(), base, elmLogStatus(r.status), r.raw, r.n);
+    if (r.status != ElmStatus::OK || r.n != 4) break;
+    for (uint8_t i = 0; i < 32; i++) {
+      if (r.raw[i / 8] & (0x80 >> (i % 8))) {
+        Serial.printf(" %02X", (unsigned)(base + i + 1));
+        any = true;
+      }
+    }
+    if (!(r.raw[3] & 0x01)) break;                  // no further list
+  }
+  Serial.println(any ? "" : " (no answer)");
+}
+
 static ElmLink linkFor(PollMode m) {
   switch (m) {
     case PollMode::NORMAL:  return ElmLink::LIVE;
@@ -171,6 +205,7 @@ static void elmTask(void*) {
   pollInit(poll, 0);
   bool everConnected = false;
   bool carAnsweredLast = false;
+  bool probeDone = false;
   PollMode lastMode = PollMode::DOWN;
 
   pollOnLinkLost(poll, millis());
@@ -215,21 +250,15 @@ static void elmTask(void*) {
     Result r = doRequest(req, carAnsweredLast);
     uint32_t done = millis();
     if (req.kind == PollKind::PID) carAnsweredLast = (r.status == ElmStatus::OK);
+    bool probeNow = !probeDone && req.kind == PollKind::PID && r.status == ElmStatus::OK;
 
     PollLog log;
     pollOnResult(poll, r.status, done, log);
     if (r.status == ElmStatus::OK) storeValue(req.pid, r.value, done);
 
-    if (log.log && logQueue) {
-      ElmLogItem it;
-      it.tMs = done;
-      it.pid = log.pid;
-      it.status = log.status;
-      it.nbytes = (log.status == POLL_LOG_OK) ? r.n : 0;
-      memset(it.raw, 0, sizeof it.raw);
-      if (it.nbytes) memcpy(it.raw, r.raw, it.nbytes);
-      if (xQueueSend(logQueue, &it, 0) != pdTRUE) queueDrops++;
-    }
+    if (log.log) queueLog(done, log.pid, log.status, r.raw, r.n);
+
+    if (probeNow) { probeDone = true; probeSupportedPids(); }
 
     if (poll.mode != lastMode) {
       lastMode = poll.mode;

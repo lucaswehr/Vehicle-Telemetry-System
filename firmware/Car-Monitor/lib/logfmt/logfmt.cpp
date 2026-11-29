@@ -77,6 +77,33 @@ size_t encodeElm(const ElmRecord& e, uint32_t seq, uint32_t tMs,
   return encodeRecord(REC_ELM, seq, tMs, p, ELM_PAYLOAD_BYTES, out, cap);
 }
 
+size_t encodeBoot(const BootRecord& b, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap) {
+  uint8_t p[BOOT_PAYLOAD_BYTES] = {b.reason};
+  return encodeRecord(REC_BOOT, seq, tMs, p, BOOT_PAYLOAD_BYTES, out, cap);
+}
+
+bool decodeBoot(const Record& rec, BootRecord& b) {
+  if (rec.type != REC_BOOT || rec.len != BOOT_PAYLOAD_BYTES) return false;
+  b.reason = rec.payload[0];
+  return true;
+}
+
+const char* bootReasonName(uint8_t reason) {
+  switch (reason) {
+    case BOOT_POWERON:   return "power-on";
+    case BOOT_EXTERNAL:  return "reset button";
+    case BOOT_SOFTWARE:  return "software restart";
+    case BOOT_PANIC:     return "crash";
+    case BOOT_INT_WDT:   return "interrupt watchdog";
+    case BOOT_TASK_WDT:  return "task watchdog";
+    case BOOT_WDT:       return "watchdog";
+    case BOOT_DEEPSLEEP: return "deep sleep wake";
+    case BOOT_BROWNOUT:  return "brownout";
+    case BOOT_SDIO:      return "SDIO reset";
+    default:             return "unknown";
+  }
+}
+
 DecodeResult decodeRecord(const uint8_t* buf, size_t n, Record& rec, size_t& consumed) {
   consumed = 0;
   if (n == 0) return DecodeResult::NEED_MORE;

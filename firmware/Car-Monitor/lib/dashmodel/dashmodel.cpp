@@ -242,3 +242,73 @@ void dashBuild(const DashInput& in, uint32_t nowMs, uint8_t page, DashPage& out)
     default: pageSystem(in, nowMs, out); break;
   }
 }
+
+// ---------- local clock, header date, footer ----------
+void dashClockSet(DashClock& c, uint8_t month, uint8_t day, uint8_t hour, uint8_t minute, uint8_t second, uint32_t nowMs) {
+  c.have = true;
+  c.month = month;
+  c.day = day;
+  c.secOfDay = (uint32_t)hour * 3600u + (uint32_t)minute * 60u + second;
+  c.atMs = nowMs;
+}
+
+bool dashClockNow(const DashClock& c, uint32_t nowMs, uint8_t& hour, uint8_t& minute) {
+  if (!c.have) return false;
+  uint32_t age = nowMs - c.atMs;                     // wrap-safe
+  if (age > DASH_CLOCK_MAX_AGE_MS) return false;
+  uint32_t sod = (c.secOfDay + age / 1000u) % 86400u;
+  hour = (uint8_t)(sod / 3600u);
+  minute = (uint8_t)((sod / 60u) % 60u);
+  return true;
+}
+
+bool dashDateText(const DashInput& in, uint32_t nowMs, char* out, size_t cap) {
+  static const char* const months[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  uint8_t h, m;
+  if (!dashClockNow(in.clock, nowMs, h, m) || in.clock.month < 1 || in.clock.month > 12 || in.clock.day < 1) {
+    copyTo(out, cap, "--");
+    return false;
+  }
+  snprintf(out, cap, "%s %u", months[in.clock.month - 1], (unsigned)in.clock.day);
+  return true;
+}
+
+bool dashClockText(const DashInput& in, uint32_t nowMs, char* out, size_t cap) {
+  uint8_t h, m;
+  if (!dashClockNow(in.clock, nowMs, h, m)) {
+    copyTo(out, cap, "--:--");
+    return false;
+  }
+  unsigned h12 = h % 12 == 0 ? 12 : h % 12;
+  snprintf(out, cap, "%u:%02u %s", h12, (unsigned)m, h < 12 ? "AM" : "PM");
+  return true;
+}
+
+void dashFooter(const DashInput& in, uint32_t nowMs, DashFooter& out) {
+  FooterItem* it = &out.item[0];
+  switch (in.sd) {                                   // 0: is it recording
+    case SdState::LOGGING:   copyTo(it->text, sizeof it->text, "REC");     it->level = Level::OK;   break;
+    case SdState::ARMED:     copyTo(it->text, sizeof it->text, "READY");   it->level = Level::INFO; break;
+    case SdState::FULL:      copyTo(it->text, sizeof it->text, "SD FULL"); it->level = Level::BAD;  break;
+    default:                 copyTo(it->text, sizeof it->text, "NO SD");   it->level = Level::BAD;  break;
+  }
+  it = &out.item[1];                                 // 1: OBD link
+  switch (in.elm) {
+    case ElmLink::LIVE:       copyTo(it->text, sizeof it->text, "OBD");      it->level = Level::OK;   break;
+    case ElmLink::KEY_OFF:    copyTo(it->text, sizeof it->text, "KEY OFF");  it->level = Level::INFO; break;
+    case ElmLink::CONNECTING: copyTo(it->text, sizeof it->text, "OBD...");   it->level = Level::INFO; break;
+    case ElmLink::DOWN:       copyTo(it->text, sizeof it->text, "OBD LOST"); it->level = Level::BAD;  break;
+    default:                  copyTo(it->text, sizeof it->text, "OBD OFF");  it->level = Level::WARN; break;
+  }
+  it = &out.item[2];                                 // 2: GPS
+  switch (in.gps) {
+    case GpsStatus::OK:
+      snprintf(it->text, sizeof it->text, "GPS %u", (unsigned)(in.sats > 99 ? 99 : in.sats));
+      it->level = levelSats(in.sats);
+      break;
+    case GpsStatus::NO_FIX:   copyTo(it->text, sizeof it->text, "NO FIX");   it->level = Level::WARN; break;
+    default:                  copyTo(it->text, sizeof it->text, "GPS LOST"); it->level = Level::BAD;  break;
+  }
+  it = &out.item[3];                                 // 3: clock
+  it->level = dashClockText(in, nowMs, it->text, sizeof it->text) ? Level::OK : Level::NONE;
+}

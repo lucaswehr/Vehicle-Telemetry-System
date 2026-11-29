@@ -5,6 +5,10 @@
 #include "metrics.h"
 #include "logfmt.h"
 
+// Why the board restarted (an esp_reset_reason() value). It is written once, near the start of the first trip
+// file of this run, so read_trip.py can say why each file begins.
+void loggerSetBootReason(uint8_t reason);
+
 bool loggerInit();                       // tries to mount once; returns true if logging started
 void loggerUpdate(const GpsFix& fix, GpsStatus st, uint32_t fixCount);
 // State: ARMED = card ready, waiting for the car to move (no file yet); LOGGING = trip file open;

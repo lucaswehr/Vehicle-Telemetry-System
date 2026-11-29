@@ -382,6 +382,99 @@ void test_text_always_terminated_and_fits() {
   expectField(build(in, 1), "CITY", expect, Level::OK);
 }
 
+static void test_clock_advances_between_gps_updates() {
+  DashClock c;
+  dashClockSet(c, 11, 23, 21, 58, 30, 1000);
+  uint8_t h, m;
+  TEST_ASSERT_TRUE(dashClockNow(c, 1000, h, m));
+  TEST_ASSERT_EQUAL_UINT8(21, h); TEST_ASSERT_EQUAL_UINT8(58, m);
+  TEST_ASSERT_TRUE(dashClockNow(c, 1000 + 45000, h, m));         // 45 s later
+  TEST_ASSERT_EQUAL_UINT8(21, h); TEST_ASSERT_EQUAL_UINT8(59, m);
+}
+
+static void test_clock_wraps_at_midnight_and_expires() {
+  DashClock c;
+  dashClockSet(c, 11, 23, 23, 59, 50, 0);
+  uint8_t h, m;
+  TEST_ASSERT_TRUE(dashClockNow(c, 20000, h, m));
+  TEST_ASSERT_EQUAL_UINT8(0, h); TEST_ASSERT_EQUAL_UINT8(0, m);
+  TEST_ASSERT_TRUE(dashClockNow(c, DASH_CLOCK_MAX_AGE_MS, h, m));
+  TEST_ASSERT_FALSE(dashClockNow(c, DASH_CLOCK_MAX_AGE_MS + 1, h, m));   // too long without GPS time
+  DashClock none;
+  TEST_ASSERT_FALSE(dashClockNow(none, 0, h, m));
+}
+
+static void test_clock_survives_millis_wraparound() {
+  DashClock c;
+  dashClockSet(c, 6, 15, 12, 0, 0, 0xFFFFFF00u);
+  uint8_t h, m;
+  TEST_ASSERT_TRUE(dashClockNow(c, 0xFFFFFF00u + 90000u, h, m));    // 90 s later, the counter has wrapped
+  TEST_ASSERT_EQUAL_UINT8(12, h); TEST_ASSERT_EQUAL_UINT8(1, m);
+}
+
+static void test_date_and_clock_text() {
+  DashInput in;
+  char d[16], t[16];
+  TEST_ASSERT_FALSE(dashDateText(in, NOW, d, sizeof d));
+  TEST_ASSERT_EQUAL_STRING("--", d);
+  TEST_ASSERT_FALSE(dashClockText(in, NOW, t, sizeof t));
+  TEST_ASSERT_EQUAL_STRING("--:--", t);
+  dashClockSet(in.clock, 11, 23, 21, 58, 0, NOW);
+  TEST_ASSERT_TRUE(dashDateText(in, NOW, d, sizeof d));
+  TEST_ASSERT_EQUAL_STRING("Nov 23", d);
+  TEST_ASSERT_TRUE(dashClockText(in, NOW, t, sizeof t));
+  TEST_ASSERT_EQUAL_STRING("9:58 PM", t);
+}
+
+static void test_clock_text_twelve_hour_edges() {
+  DashInput in;
+  char t[16];
+  dashClockSet(in.clock, 1, 2, 0, 5, 0, NOW);
+  dashClockText(in, NOW, t, sizeof t);  TEST_ASSERT_EQUAL_STRING("12:05 AM", t);
+  dashClockSet(in.clock, 1, 2, 12, 0, 0, NOW);
+  dashClockText(in, NOW, t, sizeof t);  TEST_ASSERT_EQUAL_STRING("12:00 PM", t);
+  dashClockSet(in.clock, 1, 2, 11, 59, 0, NOW);
+  dashClockText(in, NOW, t, sizeof t);  TEST_ASSERT_EQUAL_STRING("11:59 AM", t);
+  dashClockSet(in.clock, 1, 2, 13, 7, 0, NOW);
+  dashClockText(in, NOW, t, sizeof t);  TEST_ASSERT_EQUAL_STRING("1:07 PM", t);
+}
+
+static void test_footer_healthy() {
+  DashInput in = healthy();
+  dashClockSet(in.clock, 11, 23, 21, 58, 0, NOW);
+  DashFooter f;
+  dashFooter(in, NOW, f);
+  TEST_ASSERT_EQUAL_STRING("REC", f.item[0].text);       TEST_ASSERT_EQUAL(Level::OK, f.item[0].level);
+  TEST_ASSERT_EQUAL_STRING("OBD", f.item[1].text);       TEST_ASSERT_EQUAL(Level::OK, f.item[1].level);
+  TEST_ASSERT_EQUAL_STRING("GPS 9", f.item[2].text);     TEST_ASSERT_EQUAL(Level::OK, f.item[2].level);
+  TEST_ASSERT_EQUAL_STRING("9:58 PM", f.item[3].text);   TEST_ASSERT_EQUAL(Level::OK, f.item[3].level);
+}
+
+static void test_footer_problems_are_visible() {
+  DashInput in;                                           // nothing connected, no clock
+  DashFooter f;
+  dashFooter(in, NOW, f);
+  TEST_ASSERT_EQUAL_STRING("NO SD", f.item[0].text);     TEST_ASSERT_EQUAL(Level::BAD, f.item[0].level);
+  TEST_ASSERT_EQUAL_STRING("OBD OFF", f.item[1].text);   TEST_ASSERT_EQUAL(Level::WARN, f.item[1].level);
+  TEST_ASSERT_EQUAL_STRING("GPS LOST", f.item[2].text);  TEST_ASSERT_EQUAL(Level::BAD, f.item[2].level);
+  TEST_ASSERT_EQUAL_STRING("--:--", f.item[3].text);     TEST_ASSERT_EQUAL(Level::NONE, f.item[3].level);
+
+  in.sd = SdState::ARMED; in.elm = ElmLink::KEY_OFF; in.gps = GpsStatus::NO_FIX;
+  dashFooter(in, NOW, f);
+  TEST_ASSERT_EQUAL_STRING("READY", f.item[0].text);     TEST_ASSERT_EQUAL(Level::INFO, f.item[0].level);
+  TEST_ASSERT_EQUAL_STRING("KEY OFF", f.item[1].text);   TEST_ASSERT_EQUAL(Level::INFO, f.item[1].level);
+  TEST_ASSERT_EQUAL_STRING("NO FIX", f.item[2].text);    TEST_ASSERT_EQUAL(Level::WARN, f.item[2].level);
+
+  in.sd = SdState::FULL; in.elm = ElmLink::DOWN; in.gps = GpsStatus::OK; in.sats = 4;
+  dashFooter(in, NOW, f);
+  TEST_ASSERT_EQUAL_STRING("SD FULL", f.item[0].text);   TEST_ASSERT_EQUAL(Level::BAD, f.item[0].level);
+  TEST_ASSERT_EQUAL_STRING("OBD LOST", f.item[1].text);  TEST_ASSERT_EQUAL(Level::BAD, f.item[1].level);
+  TEST_ASSERT_EQUAL_STRING("GPS 4", f.item[2].text);     TEST_ASSERT_EQUAL(Level::WARN, f.item[2].level);
+  in.elm = ElmLink::CONNECTING;
+  dashFooter(in, NOW, f);
+  TEST_ASSERT_EQUAL_STRING("OBD...", f.item[1].text);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_sample_fresh_and_stale);
@@ -422,5 +515,12 @@ int main() {
   RUN_TEST(test_gps_states_and_satellites);
   RUN_TEST(test_unknown_page_number_falls_back_to_system);
   RUN_TEST(test_text_always_terminated_and_fits);
+  RUN_TEST(test_clock_advances_between_gps_updates);
+  RUN_TEST(test_clock_wraps_at_midnight_and_expires);
+  RUN_TEST(test_clock_survives_millis_wraparound);
+  RUN_TEST(test_date_and_clock_text);
+  RUN_TEST(test_clock_text_twelve_hour_edges);
+  RUN_TEST(test_footer_healthy);
+  RUN_TEST(test_footer_problems_are_visible);
   return UNITY_END();
 }

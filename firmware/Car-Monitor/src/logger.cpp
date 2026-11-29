@@ -39,6 +39,8 @@ static SdHealth health;
 static SdSpace  space;
 static MoveTrigger trigger;
 static PreRoll  preroll;                     // the last few seconds, kept while no file is open
+static uint8_t  bootReason = BOOT_UNKNOWN;   // why the board restarted (see loggerSetBootReason)
+static bool     bootPending = false;         // not yet written to a trip file
 
 // Timing (microseconds). The window stat is reset each time main reads it; the total never is.
 static Stat     flushWin, flushAll;
@@ -181,10 +183,28 @@ static bool openTripFile(const GpsFix& fix) {
     pendingRecs++;
     records++;
   }
+  if (bootPending) {                         // why this run started, once, right after the lead-in
+    uint8_t rec[LOG_MAX_RECORD];
+    BootRecord b = {bootReason};
+    size_t n = encodeBoot(b, seq++, millis(), rec, sizeof rec);
+    if (n) {
+      if (used + n > sizeof buf && !flushBuf()) return false;
+      memcpy(buf + used, rec, n);
+      used += n;
+      pendingRecs++;
+      records++;
+      bootPending = false;
+    }
+  }
   if (!flushBuf()) return false;
   preRollClear(preroll);
   Serial.printf("logging to %s\n", path);
   return true;
+}
+
+void loggerSetBootReason(uint8_t reason) {
+  bootReason = reason;
+  bootPending = true;
 }
 
 bool loggerInit() {

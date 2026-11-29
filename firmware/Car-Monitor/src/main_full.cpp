@@ -4,6 +4,7 @@
 // logging code is the same as the baseline build (main.cpp, the "esp32dev" environment).
 #include <Arduino.h>
 #include <string.h>
+#include <esp_system.h>
 #include "gps.h"
 #include "logger.h"
 #include "metrics.h"
@@ -11,6 +12,9 @@
 #include "display_ui.h"
 #include "dashmodel.h"
 #include "places.h"
+#include "tripname.h"
+
+static const int LOCAL_STD_OFFSET_HOURS = -8;    // Pacific Standard Time; US daylight saving is added automatically
 
 static DashInput dash;
 static GpsFix lastFix;
@@ -57,6 +61,12 @@ static void updateDash(uint32_t now, GpsStatus gst) {
     sampleSet(dash.lon, (float)lastFix.lon, now);
     sampleSet(dash.altM, lastFix.altM, now);
     sampleSet(dash.headingDeg, lastFix.headingDeg, now);
+
+    // Local date and clock from the GPS time (the screen keeps it running between updates).
+    int off = LOCAL_STD_OFFSET_HOURS + (usDstActive(lastFix.utcDate, lastFix.utcTime, LOCAL_STD_OFFSET_HOURS) ? 1 : 0);
+    LocalClock lc;
+    if (utcToLocalClock(lastFix.utcDate, lastFix.utcTime, off, lc))
+      dashClockSet(dash.clock, lc.month, lc.day, lc.hour, lc.minute, lc.second, now);
   }
 
   dash.sd = loggerState();
@@ -85,6 +95,9 @@ static void updateDash(uint32_t now, GpsStatus gst) {
 
 void setup() {
   Serial.begin(115200);
+  uint8_t why = (uint8_t)esp_reset_reason();
+  Serial.printf("boot: %s (reset reason %u)\n", bootReasonName(why), (unsigned)why);
+  loggerSetBootReason(why);
   gpsInit();
   loggerInit();          // a failure here is not fatal: loggerUpdate() keeps retrying
   displayInit();

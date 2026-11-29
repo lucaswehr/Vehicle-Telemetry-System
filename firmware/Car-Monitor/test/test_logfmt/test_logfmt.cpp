@@ -232,6 +232,36 @@ void test_mixed_gps_and_elm_stream() {
   TEST_ASSERT_EQUAL(1, elm);
 }
 
+static void test_boot_record_round_trip() {
+  uint8_t out[LOG_MAX_RECORD];
+  BootRecord b = {BOOT_BROWNOUT};
+  size_t n = encodeBoot(b, 7, 123, out, sizeof out);
+  TEST_ASSERT_EQUAL(LOG_HEADER_BYTES + BOOT_PAYLOAD_BYTES + LOG_CRC_BYTES, n);
+  Record rec; size_t used;
+  TEST_ASSERT_EQUAL((int)DecodeResult::OK, (int)decodeRecord(out, n, rec, used));
+  TEST_ASSERT_EQUAL(REC_BOOT, rec.type);
+  TEST_ASSERT_EQUAL_UINT32(7, rec.seq);
+  BootRecord d = {0};
+  TEST_ASSERT_TRUE(decodeBoot(rec, d));
+  TEST_ASSERT_EQUAL_UINT8(BOOT_BROWNOUT, d.reason);
+}
+
+static void test_boot_decode_rejects_wrong_type_or_length() {
+  Record rec = {};
+  BootRecord d;
+  rec.type = REC_GPS; rec.len = BOOT_PAYLOAD_BYTES;
+  TEST_ASSERT_FALSE(decodeBoot(rec, d));
+  rec.type = REC_BOOT; rec.len = 2;
+  TEST_ASSERT_FALSE(decodeBoot(rec, d));
+}
+
+static void test_boot_reason_names() {
+  TEST_ASSERT_EQUAL_STRING("power-on", bootReasonName(BOOT_POWERON));
+  TEST_ASSERT_EQUAL_STRING("brownout", bootReasonName(BOOT_BROWNOUT));
+  TEST_ASSERT_EQUAL_STRING("crash", bootReasonName(BOOT_PANIC));
+  TEST_ASSERT_EQUAL_STRING("unknown", bootReasonName(200));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_crc_known_vector);
@@ -253,5 +283,8 @@ int main() {
   RUN_TEST(test_elm_failed_decode_leaves_output_untouched);
   RUN_TEST(test_elm_voltage_pseudo_pid);
   RUN_TEST(test_mixed_gps_and_elm_stream);
+  RUN_TEST(test_boot_record_round_trip);
+  RUN_TEST(test_boot_decode_rejects_wrong_type_or_length);
+  RUN_TEST(test_boot_reason_names);
   return UNITY_END();
-}
+}

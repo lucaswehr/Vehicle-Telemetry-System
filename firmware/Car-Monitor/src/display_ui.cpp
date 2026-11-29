@@ -7,7 +7,9 @@
 static const uint8_t ROTATION = 0;               // 0 = portrait (320 x 480); use 2 if the picture is upside down
 static const int SCREEN_W = 320, SCREEN_H = 480;
 static const int HEADER_H = 40;
-static const int BODY_TOP = HEADER_H, BODY_H = SCREEN_H - HEADER_H;
+static const int FOOTER_H = 26;                  // status strip shown on every page
+static const int BODY_TOP = HEADER_H, BODY_H = SCREEN_H - HEADER_H - FOOTER_H;
+static const int FOOTER_TOP = SCREEN_H - FOOTER_H;
 static const uint32_t FRAME_MS = 100;
 
 static const uint16_t C_BG = TFT_BLACK, C_LABEL = 0x8410, C_LINE = 0x2104, C_NONE = 0x4208;
@@ -20,6 +22,9 @@ static TFT_eSPI tft;
 static bool touchFound = false;
 static uint8_t page = 0;
 static bool pageDrawn = false;
+static char shownDate[12] = "";                 // the date currently drawn in the header
+static DashFooter shownFooter;
+static bool footerValid = false;
 
 // what is drawn in each row, so only changed rows are redrawn (no flicker)
 struct RowCache { char value[18]; Level level; bool valid; };
@@ -63,17 +68,58 @@ static void drawHeader(const DashPage& p) {
     else           tft.drawCircle(cx, HEADER_H / 2, 6, C_LABEL);
   }
   tft.drawFastHLine(0, HEADER_H - 1, SCREEN_W, C_LINE);
+  shownDate[0] = '\0';                                          // force the date to be drawn again
+}
+
+// The date sits in the header between the title and the page dots. Only redrawn when it changes.
+static void drawDate(const DashInput& in, uint32_t now) {
+  char d[12];
+  bool known = dashDateText(in, now, d, sizeof d);
+  if (strcmp(d, shownDate) == 0) return;
+  strncpy(shownDate, d, sizeof shownDate);
+  shownDate[sizeof shownDate - 1] = '\0';
+  tft.fillRect(130, 4, 118, HEADER_H - 9, C_BG);
+  tft.setTextColor(known ? C_TEXT : C_NONE, C_BG);
+  tft.setTextDatum(MC_DATUM);
+  tft.drawString(d, 189, HEADER_H / 2, 4);
+}
+
+// The strip along the bottom: logging, OBD link, GPS, clock. Same on every page; redrawn only when it changes.
+static void drawFooter(const DashInput& in, uint32_t now) {
+  DashFooter f;
+  dashFooter(in, now, f);
+  if (footerValid && memcmp(&f, &shownFooter, sizeof f) == 0) return;
+  shownFooter = f;
+  footerValid = true;
+  tft.fillRect(0, FOOTER_TOP, SCREEN_W, FOOTER_H, C_BG);
+  tft.drawFastHLine(0, FOOTER_TOP, SCREEN_W, C_LINE);
+  tft.setTextDatum(ML_DATUM);
+  int y = FOOTER_TOP + FOOTER_H / 2 + 1;
+  int x = 8;
+  for (uint8_t i = 0; i < DASH_FOOTER_ITEMS - 1; i++) {          // status items run left to right
+    tft.setTextColor(colorFor(f.item[i].level, true), C_BG);
+    if (i == 0 && f.item[i].level == Level::OK) {                 // a filled dot while it is recording
+      tft.fillCircle(x + 5, y, 5, C_BAD);
+      x += 14;
+    }
+    tft.drawString(f.item[i].text, x, y, 2);
+    x += tft.textWidth(f.item[i].text, 2) + 12;
+  }
+  tft.setTextColor(colorFor(f.item[DASH_FOOTER_ITEMS - 1].level, true), C_BG);   // the clock sits at the right
+  tft.setTextDatum(MR_DATUM);
+  tft.drawString(f.item[DASH_FOOTER_ITEMS - 1].text, SCREEN_W - 8, y, 2);
 }
 
 static void drawStatic(const DashPage& p) {                    // labels and units, redrawn on page change
   tft.fillScreen(C_BG);
+  footerValid = false;                                         // the footer was just wiped
   drawHeader(p);
   int rh = rowH(p.count);
   for (uint8_t i = 0; i < p.count; i++) {
     int top = BODY_TOP + i * rh;
     tft.setTextColor(C_LABEL, C_BG);
     tft.setTextDatum(TL_DATUM);
-    tft.drawString(p.f[i].label, 10, top + 4, 2);
+    tft.drawString(p.f[i].label, 10, top + 3, 2);
     tft.drawFastHLine(0, top + rh - 1, SCREEN_W, C_LINE);
     cache[i].valid = false;
   }
@@ -92,12 +138,12 @@ static void drawValue(const DashPage& p, uint8_t i) {
   const DashField& f = p.f[i];
   int rh = rowH(p.count);
   int top = BODY_TOP + i * rh;
-  bool big = (rh >= 70) && isNumeric(f.value);
+  bool big = (rh >= 69) && isNumeric(f.value);        // font 6 is 48 px tall: label (19 px) + value must fit the row
   int font = big ? 6 : 4;
-  tft.fillRect(0, top + 22, SCREEN_W, rh - 23, C_BG);
+  tft.fillRect(0, top + 19, SCREEN_W, rh - 20, C_BG);
   tft.setTextColor(colorFor(f.level, page == 2), C_BG);
   tft.setTextDatum(TL_DATUM);
-  tft.drawString(f.value, 10, top + 22 + (big ? 0 : 6), font);
+  tft.drawString(f.value, 10, top + 19 + (big ? 0 : 6), font);
   drawUnit(p, i);
 }
 
@@ -131,6 +177,8 @@ void displayTick(const DashInput& in, uint32_t now) {
   DashPage p;
   dashBuild(in, now, page, p);
   if (!pageDrawn) { drawStatic(p); pageDrawn = true; }
+  drawDate(in, now);
+  drawFooter(in, now);
   for (uint8_t i = 0; i < p.count; i++) {
     RowCache& c = cache[i];
     if (!c.valid || c.level != p.f[i].level || strcmp(c.value, p.f[i].value) != 0) {

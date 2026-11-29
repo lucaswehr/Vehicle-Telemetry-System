@@ -65,6 +65,20 @@ struct TripStats {
 void tripUpdate(TripStats& t, float mph, uint32_t nowMs);
 void tripReset(TripStats& t);
 
+// ---------- local date and clock (from the GPS) ----------
+// The GPS time is stored once a second; between updates (and for a while after the fix is lost) the clock
+// is advanced from the board's own millisecond counter.
+constexpr uint32_t DASH_CLOCK_MAX_AGE_MS = 600000;   // after 10 minutes without GPS time the clock shows "--"
+
+struct DashClock {
+  bool     have = false;
+  uint8_t  month = 0, day = 0;
+  uint32_t secOfDay = 0;       // local time of day when it was stored
+  uint32_t atMs = 0;
+};
+void dashClockSet(DashClock& c, uint8_t month, uint8_t day, uint8_t hour, uint8_t minute, uint8_t second, uint32_t nowMs);
+bool dashClockNow(const DashClock& c, uint32_t nowMs, uint8_t& hour, uint8_t& minute);
+
 // ---------- everything the pages need ----------
 struct DashInput {
   Sample obdSpeedKmh, gpsSpeedMph, rpm, throttlePct, loadPct, coolantC, volts;
@@ -79,6 +93,7 @@ struct DashInput {
   char      city[24] = {0};
   char      cityState[3] = {0};     // two-letter state, shown small beside the city
   TripStats trip;
+  DashClock clock;
 };
 
 // ---------- the pages ----------
@@ -99,6 +114,23 @@ struct DashPage {
 };
 
 void dashBuild(const DashInput& in, uint32_t nowMs, uint8_t page, DashPage& out);
+
+// ---------- header date and the footer strip (shown on every page) ----------
+// "Nov 23"; false (and out = "--") while the clock is unknown.
+bool dashDateText(const DashInput& in, uint32_t nowMs, char* out, size_t cap);
+// "9:58 PM"; false (and out = "--:--") while the clock is unknown.
+bool dashClockText(const DashInput& in, uint32_t nowMs, char* out, size_t cap);
+
+constexpr uint8_t DASH_FOOTER_ITEMS = 4;             // logging, OBD link, GPS, clock
+
+struct FooterItem {
+  char  text[10];
+  Level level;
+};
+struct DashFooter {
+  FooterItem item[DASH_FOOTER_ITEMS];
+};
+void dashFooter(const DashInput& in, uint32_t nowMs, DashFooter& out);
 
 // ---------- helpers (public so they can be tested directly) ----------
 bool  dashSpeedMph(const DashInput& in, uint32_t nowMs, float& mph);       // OBD first, then GPS

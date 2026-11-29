@@ -63,6 +63,7 @@ errors, remounts, and a `perf` line with loop and flush timings.
 python tools/read_trip.py D:\2026-11-08_trip2.bin            # health report and summary
 python tools/read_trip.py D:\2026-11-08_trip2.bin --csv out.csv
 python tools/read_trip.py D:\2026-11-08_trip2.bin --plot      # needs matplotlib
+python tools/read_trip.py D:\2026-11-08_trip2.bin --gaps      # list every stall over 1 s, with the records either side
 python tools/make_test_trip.py test.bin                       # synthetic file with known damage
 ```
 
@@ -76,7 +77,7 @@ File header: `T L O G` + version byte (5 bytes).
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 1 | magic `0xA5` |
-| 1 | 1 | record type (1 = GPS, 2 = IMU (reserved), 3 = OBD) |
+| 1 | 1 | record type (1 = GPS, 2 = IMU (reserved), 3 = OBD, 4 = boot reason) |
 | 2 | 1 | payload length |
 | 3 | 4 | sequence number |
 | 7 | 4 | `millis()` since boot |
@@ -94,6 +95,17 @@ The raw bytes are converted to units by the reader, so a formula fix never needs
 Only an OK record carries data: NO DATA and errors have zero data bytes, so a missing reading can
 never be mistaken for a value of 0. The adapter's own battery voltage uses pseudo-PID `0xF0`
 (millivolts, big-endian). Run `read_trip.py file.bin --obd-csv out.csv` to get one row per reading.
+
+Boot payload (1 byte, 14 bytes per record in total): why the board restarted, as the ESP32's own
+`esp_reset_reason()` number (1 power-on, 3 software restart, 4 crash, 5-7 watchdog, 9 brownout).
+It is written once, right after the lead-in, in the first trip file of each run; `read_trip.py` prints it.
+Because the first record's time is milliseconds since boot, the report also shows how long the board had
+been running when the file was opened.
+
+On the first successful OBD reading after each start, the firmware asks the car which PIDs it supports
+(PIDs `00`, `20`, `40`, `60`), prints the list on the serial monitor and logs the answers as ordinary
+OBD records. `read_trip.py` decodes them into "PIDs this car supports" (including whether fuel tank
+level `2F` and MAF `10` exist) and leaves them out of the readings table.
 
 A reader that hits a bad record skips one byte and looks for the next magic byte, so a damaged
 region costs only the records inside it.
@@ -162,9 +174,15 @@ SYSTEM (SD, ELM327, GPS, satellites). A missing or stale reading shows `--`, nev
 thresholds are constants at the top of `lib/dashmodel/dashmodel.h`. The city comes from an offline
 table built by `tools/make_places.py` from a GeoNames file (`cities1000.txt`, US places).
 
+Every page shares a header and a footer. The header shows the local date (from the GPS time) between
+the title and the page dots. The footer is a status strip: recording state (`REC` with a red dot, `READY`,
+`NO SD`, `SD FULL`), the OBD link (`OBD`, `KEY OFF`, `OBD...`, `OBD LOST`), GPS satellites (`GPS 7`, `NO FIX`,
+`GPS LOST`) and the local clock. Items are colored by severity; the clock runs from the board's own timer
+between GPS updates and shows `--:--` after 10 minutes without GPS time.
+
 ## Known limitations
 
-- File-name dates assume the Pacific time zone (`LOCAL_STD_OFFSET_HOURS` in `src/logger.cpp`); US daylight saving is applied automatically.
+- File-name dates and the on-screen date and clock assume the Pacific time zone (`LOCAL_STD_OFFSET_HOURS` in `src/logger.cpp` and `src/main_full.cpp`); US daylight saving is applied automatically.
 - The 5 Hz GPS setting is sent once at boot and not verified. During bring-up it was seen to fail
   silently on a cold boot.
 - `SD.begin()` blocks for about a second while looking for a missing card, which stalls GPS reading.

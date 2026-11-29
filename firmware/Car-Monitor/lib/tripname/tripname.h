@@ -27,3 +27,11 @@ bool usDstActive(uint32_t utcDdmmyy, uint32_t utcHhmmss, int stdOffsetHours);
 // card yourself, is rejected, so the cleanup can never delete it.
 bool parseTripName(const char* name, uint32_t& sortKey);
 
+
+// Local calendar date and time of day, from a UTC date and time as the GPS reports them.
+struct LocalClock {
+  uint8_t month, day, hour, minute, second;
+};
+// Same rules and failure cases as utcToLocalDate (offset is whole hours, so minutes and seconds
+// are unchanged). Fills `out` and returns true on success.
+bool utcToLocalClock(uint32_t utcDdmmyy, uint32_t utcHhmmss, int offsetHours, LocalClock& out);

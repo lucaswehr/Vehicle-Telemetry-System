@@ -7,6 +7,7 @@ Format (little-endian):
   GPS payload : latE7(i32) lonE7(i32) speedCentiMph(u16) altDeciM(i16)
                 headingDeci(u16) sats(u8) status(u8) utcMs(u32)    (20 bytes)
   OBD payload : pid(u8) status(u8) nbytes(u8) raw[4]               (7 bytes)
+  boot payload: reason(u8), an ESP32 esp_reset_reason() value        (1 byte, type 4)
   CRC         : CRC-16/CCITT-FALSE over magic..payload
 GPS status byte: 0 = LINK_LOST, 1 = NO_FIX, 2 = OK (trustworthy position)
 OBD status byte: 0 = OK, 1 = NO_DATA, 2 = ERROR. Only OK records carry data; the raw bytes are
@@ -22,6 +23,7 @@ HEADER_LEN = 11
 MAX_PAYLOAD = 64
 REC_GPS = 1
 REC_ELM = 3
+REC_BOOT = 4
 MIN_MOVING_MPH = 5.0  # below this, GPS speed/position noise dominates
 GPS_FMT = "<iiHhHBBI"
 GPS_LEN = struct.calcsize(GPS_FMT)  # 20
@@ -29,6 +31,11 @@ ELM_FMT = "<BBB4s"
 ELM_LEN = struct.calcsize(ELM_FMT)  # 7
 ELM_OK, ELM_NO_DATA, ELM_ERROR = 0, 1, 2
 PID_ADAPTER_VOLTAGE = 0xF0
+# PIDs 00/20/40/60 are not readings: each answers with a 32-bit "which PIDs do you support" list.
+SUPPORT_PIDS = (0x00, 0x20, 0x40, 0x60)
+BOOT_REASONS = {0: "unknown", 1: "power-on", 2: "reset button", 3: "software restart", 4: "crash",
+                5: "interrupt watchdog", 6: "task watchdog", 7: "watchdog", 8: "deep sleep wake",
+                9: "brownout", 10: "SDIO reset"}
 
 # pid: (name, unit, minimum data bytes, formula(raw bytes) -> value). Mirrors lib/elm_parse.
 OBD_PIDS = {
@@ -67,6 +74,28 @@ def obd_unit(pid):
     return OBD_PIDS[pid][1] if pid in OBD_PIDS else ""
 
 
+def rec_desc(r):
+    """Short description of a record, for the stall list."""
+    if "obd_status" in r:
+        return "OBD " + ("voltage" if r["pid"] == PID_ADAPTER_VOLTAGE else f"{r['pid']:02X}")
+    if "status" in r:
+        return "GPS"
+    if "boot_reason" in r:
+        return "boot"
+    return f"type {r['type']}"
+
+
+def supported_pids(obd):
+    """PIDs the car reported as supported (from the PID 00/20/40/60 answers), sorted; [] if none were logged."""
+    found = set()
+    for r in obd:
+        if r["pid"] in SUPPORT_PIDS and r["obd_status"] == ELM_OK and len(r["raw"]) == 4:
+            for i in range(32):
+                if r["raw"][i // 8] & (0x80 >> (i % 8)):
+                    found.add(r["pid"] + i + 1)
+    return sorted(found)
+
+
 def crc16(data: bytes) -> int:
     crc = 0xFFFF
     for b in data:
@@ -88,7 +117,7 @@ def parse(data: bytes):
     """Walk the file. Returns (records, stats). Bad data costs one byte, then we resync."""
     stats = dict(version=None, header_ok=False, records=0, crc_failures=0,
                  bytes_skipped=0, unknown_types=0, seq_gaps=0, seq_missing=0,
-                 time_gaps=0, time_gap_ms=0, truncated_tail=0, bad_obd=0)
+                 time_gaps=0, time_gap_ms=0, truncated_tail=0, bad_obd=0, gaps=[])
     if data[:4] != b"TLOG" or len(data) < 5:
         return [], stats
     stats["header_ok"] = True
@@ -134,9 +163,11 @@ def parse(data: bytes):
                 stats["seq_missing"] += seq - expect_seq
         expect_seq = seq + 1
 
-        if last_t is not None and tms - last_t > 1000:
+        gap_ms = tms - last_t if last_t is not None else 0
+        if last_t is not None and gap_ms > 1000:
             stats["time_gaps"] += 1
-            stats["time_gap_ms"] += tms - last_t
+            stats["time_gap_ms"] += gap_ms
+            stats["gaps"].append([last_t, gap_ms, len(recs) - 1])     # filled in below once the next record is built
         last_t = tms
 
         rec = dict(type=rtype, seq=seq, tms=tms)
@@ -152,8 +183,12 @@ def parse(data: bytes):
                 raw = raw[:nbytes]
                 rec.update(pid=pid, obd_status=status, raw=raw,
                            value=obd_value(pid, status, raw))
+        elif rtype == REC_BOOT and length == 1:
+            rec.update(boot_reason=payload[0])
         else:
             stats["unknown_types"] += 1
+        if gap_ms > 1000 and last_t is not None:
+            stats["gaps"][-1].append(len(recs))                         # index of the record after the gap
         recs.append(rec)
         stats["records"] += 1
         i += total
@@ -174,7 +209,7 @@ def summarize_obd(obd):
     print(f"  OBD records:         {len(obd)} (OK {ok}, NO_DATA {nd}, ERROR {er}){rate}")
     print("  OBD readings (OK only; NO DATA / ERROR are counted, never averaged in):")
     print(f"    {'signal':<16} {'n':>6} {'min':>9} {'mean':>9} {'max':>9}  unit   NO_DATA ERROR")
-    pids = sorted({r["pid"] for r in obd})
+    pids = sorted({r["pid"] for r in obd} - set(SUPPORT_PIDS))
     for pid in pids:
         rs = [r for r in obd if r["pid"] == pid]
         vals = [r["value"] for r in rs if r["value"] is not None]
@@ -187,9 +222,10 @@ def summarize_obd(obd):
         print(f"    {obd_name(pid):<16} {len(vals):>6} {stat}  {obd_unit(pid):<6} {n_nd:>7} {n_er:>5}")
 
 
-def summarize(path, recs, st):
+def summarize(path, recs, st, show_gaps=False):
     gps = [r for r in recs if "status" in r]
     obd = [r for r in recs if "obd_status" in r]
+    boots = [r for r in recs if "boot_reason" in r]
     print(path)
     if not st["header_ok"]:
         print("  NOT A TLOG FILE (bad header)")
@@ -200,6 +236,14 @@ def summarize(path, recs, st):
     print(f"  bytes skipped:       {st['bytes_skipped']}")
     print(f"  sequence gaps:       {st['seq_gaps']}  ({st['seq_missing']} records missing)")
     print(f"  logging stalls >1s:  {st['time_gaps']}  ({st['time_gap_ms'] / 1000:.1f} s total)")
+    for b in boots:
+        why = BOOT_REASONS.get(b["boot_reason"], f"unknown ({b['boot_reason']})")
+        print(f"  board restarted because: {why} (running {b['tms'] / 1000.0:.1f} s when this file was opened)")
+    if show_gaps and st["gaps"]:
+        print("  stalls (time into run, length, record before -> record after):")
+        for t0, ms, before, *after in st["gaps"]:
+            nxt = rec_desc(recs[after[0]]) if after else "?"
+            print(f"    {t0 / 1000.0:9.1f} s  {ms / 1000.0:6.2f} s  {rec_desc(recs[before])} -> {nxt}")
     if st["truncated_tail"]:
         print(f"  truncated last record: {st['truncated_tail']} bytes (power cut mid-write)")
     if st["unknown_types"]:
@@ -208,6 +252,10 @@ def summarize(path, recs, st):
         print(f"  OBD records with impossible contents: {st['bad_obd']}")
     if obd:
         summarize_obd(obd)
+        sup = supported_pids(obd)
+        if sup:
+            print("  PIDs this car supports: " + " ".join(f"{p:02X}" for p in sup))
+            print(f"    fuel tank level (2F): {'yes' if 0x2F in sup else 'no'}   MAF airflow (10): {'yes' if 0x10 in sup else 'no'}")
     if not gps:
         return
 
@@ -248,13 +296,14 @@ def main():
     ap.add_argument("file")
     ap.add_argument("--csv", help="write GPS records to this CSV file")
     ap.add_argument("--obd-csv", help="write OBD records to this CSV file (one row per reading)")
+    ap.add_argument("--gaps", action="store_true", help="list every logging stall over 1 s and what was logged either side")
     ap.add_argument("--plot", action="store_true", help="plot the route and speed (needs matplotlib)")
     args = ap.parse_args()
 
     with open(args.file, "rb") as f:
         data = f.read()
     recs, st = parse(data)
-    summarize(args.file, recs, st)
+    summarize(args.file, recs, st, args.gaps)
 
     gps = [r for r in recs if "status" in r]
     if args.csv:
@@ -293,4 +342,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main()
