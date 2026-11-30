@@ -7,4 +7,5 @@
 
 void displayInit();                                          // screen and touch chip; call once from setup()
 void displayNextPage();
+void displayToggleTouch();                                   // turns touch input on or off (serial 't')
 void displayTick(const DashInput& in, uint32_t nowMs);       // call often; redraws at most 10 times a second

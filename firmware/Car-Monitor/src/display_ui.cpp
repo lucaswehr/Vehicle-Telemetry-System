@@ -30,13 +30,30 @@ static bool footerValid = false;
 struct RowCache { char value[18]; Level level; bool valid; };
 static RowCache cache[DASH_MAX_FIELDS];
 
-static bool touchDown() {
+// Touch filtering. A real tap is a point that stays on the glass for a moment and has sensible coordinates;
+// electrical noise on the touch wires shows up as brief flickers, or as touches with impossible positions.
+static const uint32_t TOUCH_HOLD_MS    = 60;     // a touch must be present this long before it counts
+static const uint32_t TOUCH_RELEASE_MS = 250;    // and the glass must be clear this long before the next tap
+static const uint32_t TOUCH_COOLDOWN_MS = 600;   // minimum time between page changes caused by touch
+static const uint32_t TOUCH_POLL_MS    = 10;
+static bool touchEnabled = true;                 // serial 't' turns the touch off if it misbehaves
+
+// One reading: true if a valid touch is present, with its position (raw panel coordinates).
+static bool readTouch(int& x, int& y) {
   Wire.beginTransmission(TOUCH_ADDR);
   Wire.write(0x02);
   if (Wire.endTransmission(false) != 0) return false;
-  if (Wire.requestFrom((int)TOUCH_ADDR, 1) != 1) return false;
-  uint8_t n = Wire.read() & 0x0F;
-  return n > 0 && n <= 2;
+  if (Wire.requestFrom((int)TOUCH_ADDR, 5) != 5) {
+    while (Wire.available()) Wire.read();
+    return false;
+  }
+  uint8_t n = Wire.read();
+  uint8_t b3 = Wire.read(), b4 = Wire.read(), b5 = Wire.read(), b6 = Wire.read();
+  if (n == 0 || n > 2) return false;             // 0 = nothing there; anything above 2 is a bad read
+  if ((b3 >> 6) == 1) return false;              // event "lift up"
+  x = ((b3 & 0x0F) << 8) | b4;
+  y = ((b5 & 0x0F) << 8) | b6;
+  return x < SCREEN_W && y < SCREEN_H;           // a position off the panel is noise
 }
 
 static uint16_t colorFor(Level lv, bool okIsGreen) {
@@ -147,6 +164,11 @@ static void drawValue(const DashPage& p, uint8_t i) {
   drawUnit(p, i);
 }
 
+void displayToggleTouch() {
+  touchEnabled = !touchEnabled;
+  Serial.printf("display: touch %s\n", touchEnabled ? "ON" : "OFF (serial 'n' still changes page)");
+}
+
 void displayNextPage() { page = (page + 1) % DASH_PAGES; pageDrawn = false; }
 
 void displayInit() {
@@ -164,12 +186,28 @@ void displayInit() {
 }
 
 void displayTick(const DashInput& in, uint32_t now) {
-  static uint32_t lastFrame = 0, lastTap = 0;
-  static bool wasDown = false;
+  static uint32_t lastFrame = 0, lastTap = 0, lastPoll = 0;
+  static uint32_t downSince = 0, clearSince = 0;
+  static bool pressing = false, armed = true, counted = false;
 
-  bool down = touchFound && (now - lastTap > 300 || wasDown) && touchDown();
-  if (down && !wasDown && now - lastTap > 300) { displayNextPage(); lastTap = now; }
-  wasDown = down;
+  if (touchFound && touchEnabled && now - lastPoll >= TOUCH_POLL_MS) {
+    lastPoll = now;
+    int x = 0, y = 0;
+    if (readTouch(x, y)) {
+      if (!pressing) { pressing = true; downSince = now; counted = false; }
+      clearSince = now;
+      if (armed && !counted && now - downSince >= TOUCH_HOLD_MS && now - lastTap >= TOUCH_COOLDOWN_MS) {
+        counted = true;
+        armed = false;                                       // not again until the glass has been clear for a while
+        lastTap = now;
+        Serial.printf("touch: tap at x=%d y=%d -> next page\n", x, y);
+        displayNextPage();
+      }
+    } else {
+      pressing = false;
+      if (!armed && now - clearSince >= TOUCH_RELEASE_MS) armed = true;
+    }
+  }
 
   if (now - lastFrame < FRAME_MS) return;
   lastFrame = now;

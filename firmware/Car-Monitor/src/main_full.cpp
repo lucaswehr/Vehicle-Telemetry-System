@@ -136,7 +136,11 @@ void loop() {
   uint32_t now = millis();
   updateDash(now, gst);
   displayTick(dash, now);
-  if (Serial.available() && Serial.read() == 'n') displayNextPage();
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == 'n') displayNextPage();
+    else if (c == 't') displayToggleTouch();
+  }
 
   static uint32_t last = 0;
   if (now - last >= 1000) {
