@@ -88,6 +88,28 @@ bool decodeBoot(const Record& rec, BootRecord& b) {
   return true;
 }
 
+size_t encodeHealth(const HealthRecord& h, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap) {
+  uint8_t p[HEALTH_PAYLOAD_BYTES];
+  put32(p + 0,  h.maxLoopUs);
+  put32(p + 4,  h.maxFlushUs);
+  put32(p + 8,  h.maxDisplayUs);
+  put32(p + 12, h.dropped);
+  put32(p + 16, h.queueDrops);
+  put32(p + 20, h.freeHeap);
+  return encodeRecord(REC_HEALTH, seq, tMs, p, HEALTH_PAYLOAD_BYTES, out, cap);
+}
+
+bool decodeHealth(const Record& rec, HealthRecord& h) {
+  if (rec.type != REC_HEALTH || rec.len != HEALTH_PAYLOAD_BYTES) return false;
+  h.maxLoopUs    = get32(rec.payload + 0);
+  h.maxFlushUs   = get32(rec.payload + 4);
+  h.maxDisplayUs = get32(rec.payload + 8);
+  h.dropped      = get32(rec.payload + 12);
+  h.queueDrops   = get32(rec.payload + 16);
+  h.freeHeap     = get32(rec.payload + 20);
+  return true;
+}
+
 const char* bootReasonName(uint8_t reason) {
   switch (reason) {
     case BOOT_POWERON:   return "power-on";

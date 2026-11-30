@@ -77,7 +77,7 @@ File header: `T L O G` + version byte (5 bytes).
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 1 | magic `0xA5` |
-| 1 | 1 | record type (1 = GPS, 2 = IMU (reserved), 3 = OBD, 4 = boot reason) |
+| 1 | 1 | record type (1 = GPS, 2 = IMU (reserved), 3 = OBD, 4 = boot reason, 5 = health) |
 | 2 | 1 | payload length |
 | 3 | 4 | sequence number |
 | 7 | 4 | `millis()` since boot |
@@ -102,9 +102,16 @@ It is written once, right after the lead-in, in the first trip file of each run;
 Because the first record's time is milliseconds since boot, the report also shows how long the board had
 been running when the file was opened.
 
+Health payload (24 bytes, 37 bytes per record in total): six u32 values, written once a second while a trip
+file is open: the slowest main-loop pass, the slowest SD flush and the slowest screen update of that second
+(microseconds), then the dropped-record count, the OBD queue drops and free RAM in bytes (totals since boot).
+About 130 KB an hour. `read_trip.py` prints a summary, and with `--gaps` it names the likely cause of each
+stall (SD flush, display, or something else in the loop) from the health record that follows it.
+
 On the first successful OBD reading after each start, the firmware asks the car which PIDs it supports
-(PIDs `00`, `20`, `40`, `60`), prints the list on the serial monitor and logs the answers as ordinary
-OBD records. `read_trip.py` decodes them into "PIDs this car supports" (including whether fuel tank
+(PIDs `00`, `20`, `40`, `60`), prints the list on the serial monitor and keeps the answers. They are written as
+ordinary OBD records near the start of every trip file (a lead-in buffer would have overwritten them long
+before the drive began). `read_trip.py` decodes them into "PIDs this car supports" (including whether fuel tank
 level `2F` and MAF `10` exist) and leaves them out of the readings table.
 
 A reader that hits a bad record skips one byte and looks for the next magic byte, so a damaged
@@ -186,6 +193,8 @@ between GPS updates and shows `--:--` after 10 minutes without GPS time.
 - The 5 Hz GPS setting is sent once at boot and not verified. During bring-up it was seen to fail
   silently on a cold boot.
 - `SD.begin()` blocks for about a second while looking for a missing card, which stalls GPS reading.
+- A trip starts when the GPS has a fix and reports more than 5 mph, or when the car's own speed (OBD) has been
+  above 5 mph for five readings in a row, so a drive is recorded even before the GPS has a fix.
 - Nothing is logged below 5 mph, so a slow crawl or a stay in a parking lot is not recorded. Once a
   trip has started it keeps logging until power-off, including stops.
 - While waiting for movement nothing is written, so a card pulled while parked goes unnoticed until

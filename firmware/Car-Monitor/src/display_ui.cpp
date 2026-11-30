@@ -32,10 +32,11 @@ static RowCache cache[DASH_MAX_FIELDS];
 
 // Touch filtering. A real tap is a point that stays on the glass for a moment and has sensible coordinates;
 // electrical noise on the touch wires shows up as brief flickers, or as touches with impossible positions.
-static const uint32_t TOUCH_HOLD_MS    = 60;     // a touch must be present this long before it counts
-static const uint32_t TOUCH_RELEASE_MS = 250;    // and the glass must be clear this long before the next tap
-static const uint32_t TOUCH_COOLDOWN_MS = 600;   // minimum time between page changes caused by touch
-static const uint32_t TOUCH_POLL_MS    = 10;
+static const uint32_t TOUCH_HOLD_MS    = 15;     // a touch must be present this long before it counts (a quick tap is longer)
+static const uint32_t TOUCH_GRACE_MS   = 50;     // a light touch can drop out briefly; gaps shorter than this do not end it
+static const uint32_t TOUCH_RELEASE_MS = 120;    // and the glass must be clear this long before the next tap
+static const uint32_t TOUCH_COOLDOWN_MS = 350;   // minimum time between page changes caused by touch
+static const uint32_t TOUCH_POLL_MS    = 5;
 static bool touchEnabled = true;                 // serial 't' turns the touch off if it misbehaves
 
 // One reading: true if a valid touch is present, with its position (raw panel coordinates).
@@ -53,7 +54,7 @@ static bool readTouch(int& x, int& y) {
   if ((b3 >> 6) == 1) return false;              // event "lift up"
   x = ((b3 & 0x0F) << 8) | b4;
   y = ((b5 & 0x0F) << 8) | b6;
-  return x < SCREEN_W && y < SCREEN_H;           // a position off the panel is noise
+  return x < SCREEN_W + 80 && y < SCREEN_H + 80;   // a position far off the panel is noise (some margin: panel edges)
 }
 
 static uint16_t colorFor(Level lv, bool okIsGreen) {
@@ -204,7 +205,7 @@ void displayTick(const DashInput& in, uint32_t now) {
         displayNextPage();
       }
     } else {
-      pressing = false;
+      if (pressing && now - clearSince > TOUCH_GRACE_MS) pressing = false;
       if (!armed && now - clearSince >= TOUCH_RELEASE_MS) armed = true;
     }
   }

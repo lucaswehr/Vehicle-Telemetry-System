@@ -12,6 +12,7 @@ constexpr size_t  LOG_MAX_RECORD        = LOG_HEADER_BYTES + LOG_MAX_PAYLOAD + L
 constexpr size_t  GPS_PAYLOAD_BYTES     = 20;
 constexpr size_t  ELM_PAYLOAD_BYTES     = 7;
 constexpr size_t  BOOT_PAYLOAD_BYTES    = 1;
+constexpr size_t  HEALTH_PAYLOAD_BYTES  = 24;
 constexpr uint8_t ELM_RAW_MAX           = 4;      // longest mode 01 answer we store (4 data bytes)
 
 // Status of one OBD reading. Anything but OK carries no data, so NO DATA can never look like 0.
@@ -22,7 +23,7 @@ constexpr uint8_t ELM_STATUS_ERROR      = 2;      // adapter/bus error, bad repl
 // Pseudo-PID for the adapter's own battery voltage (ATRV): millivolts, big-endian, in raw[0..1].
 constexpr uint8_t ELM_PID_ADAPTER_VOLTAGE = 0xF0;
 
-enum RecordType : uint8_t { REC_GPS = 1, REC_IMU = 2, REC_ELM = 3, REC_BOOT = 4 };
+enum RecordType : uint8_t { REC_GPS = 1, REC_IMU = 2, REC_ELM = 3, REC_BOOT = 4, REC_HEALTH = 5 };
 
 // Why the board last restarted. The numbers are the ESP32's own esp_reset_reason_t values, stored as they come.
 constexpr uint8_t BOOT_UNKNOWN   = 0;
@@ -58,6 +59,17 @@ struct ElmRecord {
 
 struct BootRecord {
   uint8_t reason;           // BOOT_*
+};
+
+// Once a second while logging: the worst timings of the last second and a few counters, so a stall in the
+// log can be traced to what caused it. Times are in microseconds; the counters are totals since boot.
+struct HealthRecord {
+  uint32_t maxLoopUs;       // slowest main-loop pass
+  uint32_t maxFlushUs;      // slowest SD flush
+  uint32_t maxDisplayUs;    // slowest screen update
+  uint32_t dropped;         // records lost so far (card unavailable or write failed)
+  uint32_t queueDrops;      // OBD readings lost between the Bluetooth task and the main loop
+  uint32_t freeHeap;        // free RAM in bytes
 };
 
 struct Record {
@@ -98,6 +110,9 @@ bool decodeGps(const Record& rec, GpsRecord& g);
 // One byte: the reset reason. Any byte value is accepted (an unknown number is still worth keeping).
 size_t encodeBoot(const BootRecord& b, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap);
 bool decodeBoot(const Record& rec, BootRecord& b);   // false for the wrong type or length
+
+size_t encodeHealth(const HealthRecord& h, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap);
+bool decodeHealth(const Record& rec, HealthRecord& h);   // false for the wrong type or length
 
 // False for the wrong type or length, status > 2, nbytes > 4, or status != OK with nbytes != 0.
 bool decodeElm(const Record& rec, ElmRecord& e);

@@ -15,4 +15,9 @@ struct MoveTrigger {
 bool triggerOnRecord(MoveTrigger& t, bool fixGood, float speedMph,
                      float thresholdMph = START_SPEED_MPH, uint8_t need = START_CONSECUTIVE);
 
+// Same rule fed from the car's own speed (OBD km/h) instead of the GPS, for drives where the GPS has no fix yet.
+// `readingOk` is false for a NO DATA / error answer, which restarts the count like a bad GPS record.
+bool triggerOnObdSpeed(MoveTrigger& t, bool readingOk, float kmh,
+                       float thresholdMph = START_SPEED_MPH, uint8_t need = START_CONSECUTIVE);
+
 void triggerReset(MoveTrigger& t);

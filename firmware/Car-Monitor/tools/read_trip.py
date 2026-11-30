@@ -8,6 +8,8 @@ Format (little-endian):
                 headingDeci(u16) sats(u8) status(u8) utcMs(u32)    (20 bytes)
   OBD payload : pid(u8) status(u8) nbytes(u8) raw[4]               (7 bytes)
   boot payload: reason(u8), an ESP32 esp_reset_reason() value        (1 byte, type 4)
+  health payload: maxLoopUs, maxFlushUs, maxDisplayUs, dropped, queueDrops, freeHeap (6 x u32, 24 bytes, type 5;
+                  written once a second: worst timings of that second and counters since boot)
   CRC         : CRC-16/CCITT-FALSE over magic..payload
 GPS status byte: 0 = LINK_LOST, 1 = NO_FIX, 2 = OK (trustworthy position)
 OBD status byte: 0 = OK, 1 = NO_DATA, 2 = ERROR. Only OK records carry data; the raw bytes are
@@ -24,6 +26,10 @@ MAX_PAYLOAD = 64
 REC_GPS = 1
 REC_ELM = 3
 REC_BOOT = 4
+REC_HEALTH = 5
+HEALTH_FMT = "<6I"
+HEALTH_LEN = struct.calcsize(HEALTH_FMT)  # 24
+HEALTH_KEYS = ("loop_us", "flush_us", "display_us", "dropped", "queue_drops", "free_heap")
 MIN_MOVING_MPH = 5.0  # below this, GPS speed/position noise dominates
 GPS_FMT = "<iiHhHBBI"
 GPS_LEN = struct.calcsize(GPS_FMT)  # 20
@@ -82,6 +88,8 @@ def rec_desc(r):
         return "GPS"
     if "boot_reason" in r:
         return "boot"
+    if "health" in r:
+        return "health"
     return f"type {r['type']}"
 
 
@@ -185,6 +193,8 @@ def parse(data: bytes):
                            value=obd_value(pid, status, raw))
         elif rtype == REC_BOOT and length == 1:
             rec.update(boot_reason=payload[0])
+        elif rtype == REC_HEALTH and length == HEALTH_LEN:
+            rec.update(health=dict(zip(HEALTH_KEYS, struct.unpack(HEALTH_FMT, payload))))
         else:
             stats["unknown_types"] += 1
         if gap_ms > 1000 and last_t is not None:
@@ -222,10 +232,42 @@ def summarize_obd(obd):
         print(f"    {obd_name(pid):<16} {len(vals):>6} {stat}  {obd_unit(pid):<6} {n_nd:>7} {n_er:>5}")
 
 
+def stall_cause(gap_ms, h):
+    """Best guess at what froze the main loop, from the health record that covers the stall."""
+    if h is None:
+        return "no health record after it"
+    gap_us = gap_ms * 1000
+    parts = f"loop {h['loop_us'] / 1000:.0f} ms, SD flush {h['flush_us'] / 1000:.0f} ms, display {h['display_us'] / 1000:.0f} ms"
+    if h["flush_us"] >= 0.8 * gap_us:
+        why = "SD flush"
+    elif h["display_us"] >= 0.8 * gap_us:
+        why = "display"
+    elif h["loop_us"] >= 0.8 * gap_us:
+        why = "something else in the loop (not the flush or the display)"
+    else:
+        why = "not the main loop (the data stopped arriving)"
+    return f"{why}  [{parts}]"
+
+
+def summarize_health(health):
+    n = len(health)
+    print(f"  health records:      {n} (worst values per second, whole file)")
+    for key, label, scale, unit in (("loop_us", "slowest loop pass", 1000, "ms"),
+                                    ("flush_us", "slowest SD flush", 1000, "ms"),
+                                    ("display_us", "slowest display update", 1000, "ms")):
+        vals = [r["health"][key] for r in health]
+        slow = sum(1 for v in vals if v > 500000)
+        print(f"    {label:<24} max {max(vals) / scale:8.1f} {unit}   seconds over 500 ms: {slow}")
+    last = health[-1]["health"]
+    print(f"    dropped records: {last['dropped']}   OBD queue drops: {last['queue_drops']}   "
+          f"free RAM: {min(r['health']['free_heap'] for r in health) / 1024:.0f} KB at the lowest")
+
+
 def summarize(path, recs, st, show_gaps=False):
     gps = [r for r in recs if "status" in r]
     obd = [r for r in recs if "obd_status" in r]
     boots = [r for r in recs if "boot_reason" in r]
+    health = [r for r in recs if "health" in r]
     print(path)
     if not st["header_ok"]:
         print("  NOT A TLOG FILE (bad header)")
@@ -243,13 +285,19 @@ def summarize(path, recs, st, show_gaps=False):
         print("  stalls (time into run, length, record before -> record after):")
         for t0, ms, before, *after in st["gaps"]:
             nxt = rec_desc(recs[after[0]]) if after else "?"
-            print(f"    {t0 / 1000.0:9.1f} s  {ms / 1000.0:6.2f} s  {rec_desc(recs[before])} -> {nxt}")
+            line = f"    {t0 / 1000.0:9.1f} s  {ms / 1000.0:6.2f} s  {rec_desc(recs[before])} -> {nxt}"
+            if health:                                   # the first health record written after the stall covers it
+                h = next((r["health"] for r in health if r["tms"] >= t0 + ms), None)
+                line += "   cause: " + stall_cause(ms, h)
+            print(line)
     if st["truncated_tail"]:
         print(f"  truncated last record: {st['truncated_tail']} bytes (power cut mid-write)")
     if st["unknown_types"]:
         print(f"  unknown record types: {st['unknown_types']}")
     if st["bad_obd"]:
         print(f"  OBD records with impossible contents: {st['bad_obd']}")
+    if health:
+        summarize_health(health)
     if obd:
         summarize_obd(obd)
         sup = supported_pids(obd)

@@ -24,4 +24,9 @@ struct ElmLogItem {
 void     elmStart();                          // creates the task; call once from setup()
 void     elmGetSnapshot(ElmSnapshot& out);    // thread-safe copy
 bool     elmPopLog(ElmLogItem& out);          // next reading for the log; false when none are waiting
-uint32_t elmQueueDrops();                     // readings lost because the log queue was full
+uint32_t elmQueueDrops();
+
+// The car's answers to "which PIDs do you support" (PIDs 00/20/40/60), kept from the first successful probe.
+// Count is 0 until the probe has finished; then get(i) fills `out` for i < count.
+uint8_t elmProbeCount();
+bool    elmProbeGet(uint8_t i, ElmLogItem& out);                     // readings lost because the log queue was full

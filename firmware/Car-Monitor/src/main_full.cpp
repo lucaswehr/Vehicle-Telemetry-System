@@ -108,7 +108,7 @@ void loop() {
   // Loop period, measured the same way as in main.cpp so the two builds can be compared.
   static uint32_t prevStart = 0;
   static uint32_t printUs = 0;
-  static Stat loopWin, loopAll;
+  static Stat loopWin, loopAll, dispWin;
   uint32_t start = micros();
   if (prevStart != 0) {
     uint32_t period = start - prevStart;
@@ -131,11 +131,30 @@ void loop() {
     e.pid = item.pid; e.status = item.status; e.nbytes = item.nbytes;
     memcpy(e.raw, item.raw, sizeof e.raw);
     loggerLogElm(e, item.tMs);
+    if (item.pid == 0x0D)                              // speed in km/h: also lets a drive start without a GPS fix
+      loggerNoteObdSpeed(item.status == ELM_STATUS_OK && item.nbytes >= 1, item.nbytes ? (float)item.raw[0] : 0.0f);
+  }
+
+  static bool probeHandedOver = false;                 // the car's supported-PID answers, once the probe is done
+  if (!probeHandedOver && elmProbeCount() > 0) {
+    ElmRecord pr[4];
+    uint32_t pt[4];
+    uint8_t n = 0;
+    ElmLogItem pi;
+    for (uint8_t i = 0; i < 4 && elmProbeGet(i, pi); i++) {
+      pr[n].pid = pi.pid; pr[n].status = pi.status; pr[n].nbytes = pi.nbytes;
+      memcpy(pr[n].raw, pi.raw, sizeof pr[n].raw);
+      pt[n++] = pi.tMs;
+    }
+    loggerSetProbe(pr, pt, n);
+    probeHandedOver = true;
   }
 
   uint32_t now = millis();
   updateDash(now, gst);
+  uint32_t d0 = micros();
   displayTick(dash, now);
+  statRecord(dispWin, micros() - d0);
   while (Serial.available()) {
     char c = (char)Serial.read();
     if (c == 'n') displayNextPage();
@@ -156,7 +175,17 @@ void loop() {
     Serial.printf("perf loop us avg %lu max %lu (all-time max %lu) | flush n=%lu avg %lu max %lu (all-time max %lu)\n",
                   (unsigned long)statAvg(loopWin), (unsigned long)loopWin.maxV, (unsigned long)loopAll.maxV,
                   (unsigned long)fw.count, (unsigned long)statAvg(fw), (unsigned long)fw.maxV, (unsigned long)fa.maxV);
+
+    HealthRecord h;                                    // the same numbers, saved into the trip file
+    h.maxLoopUs = loopWin.maxV;
+    h.maxFlushUs = fw.maxV;
+    h.maxDisplayUs = dispWin.maxV;
+    h.dropped = loggerDropped();
+    h.queueDrops = elmQueueDrops();
+    h.freeHeap = ESP.getFreeHeap();
+    loggerLogHealth(h, now);
     statReset(loopWin);
+    statReset(dispWin);
     printUs = micros() - p0;
   }
 }

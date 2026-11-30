@@ -37,7 +37,13 @@ static uint32_t records = 0, dropped = 0, writeErrors = 0;
 static char     path[40] = "";
 static SdHealth health;
 static SdSpace  space;
-static MoveTrigger trigger;
+static MoveTrigger trigger;                  // start of drive, from the GPS speed
+static MoveTrigger obdTrigger;               // start of drive, from the car's own speed (works without a GPS fix)
+static GpsFix   lastFix;                     // newest GPS data, used to name a file that OBD speed started
+static const uint8_t PROBE_MAX = 4;          // the supported-PID answers (PIDs 00, 20, 40, 60)
+static ElmRecord probeRec[PROBE_MAX];
+static uint32_t  probeT[PROBE_MAX];
+static uint8_t   probeN = 0;
 static PreRoll  preroll;                     // the last few seconds, kept while no file is open
 static uint8_t  bootReason = BOOT_UNKNOWN;   // why the board restarted (see loggerSetBootReason)
 static bool     bootPending = false;         // not yet written to a trip file
@@ -55,6 +61,7 @@ static void dropCard() {
   records -= pendingRecs;
   pendingRecs = 0;
   triggerReset(trigger);
+  triggerReset(obdTrigger);
   preRollClear(preroll);
   Serial.println("SD: card lost, will retry");
 }
@@ -196,10 +203,41 @@ static bool openTripFile(const GpsFix& fix) {
       bootPending = false;
     }
   }
+  for (uint8_t i = 0; i < probeN; i++) {     // which PIDs the car supports: in every file, so each one says it
+    uint8_t rec[LOG_MAX_RECORD];
+    size_t n = encodeElm(probeRec[i], seq++, probeT[i], rec, sizeof rec);
+    if (!n) continue;
+    if (used + n > sizeof buf && !flushBuf()) return false;
+    memcpy(buf + used, rec, n);
+    used += n;
+    pendingRecs++;
+    records++;
+  }
   if (!flushBuf()) return false;
   preRollClear(preroll);
   Serial.printf("logging to %s\n", path);
   return true;
+}
+
+// Opens the trip file and moves the state machine on (shared by the GPS and the OBD-speed start rules).
+static void startTrip(const GpsFix& fix) {
+  bool ok = openTripFile(fix);
+  if (sdOnFileResult(health, ok, millis())) {
+    dropCard();                              // could not create the file: release the card and retry the mount
+  } else if (spaceIsFull(space)) {
+    stopFull();
+  }
+}
+
+// Adds one finished record to the open file's buffer (flushing first if it is full).
+static void appendLive(const uint8_t* rec, size_t n) {
+  if (health.state != SdState::LOGGING) return;
+  if (used + n > sizeof buf) noteFlush(flushBuf());
+  if (health.state != SdState::LOGGING || used + n > sizeof buf) { dropped++; return; }
+  memcpy(buf + used, rec, n);
+  used += n;
+  pendingRecs++;
+  records++;
 }
 
 void loggerSetBootReason(uint8_t reason) {
@@ -216,6 +254,7 @@ bool loggerInit() {
 }
 
 void loggerUpdate(const GpsFix& fix, GpsStatus st, uint32_t fixCount) {
+  lastFix = fix;
   // 1. Card not available: retry with backoff. NOTE: SD.begin() blocks while it waits for a card.
   if (health.state == SdState::UNMOUNTED && sdShouldRetry(health, millis())) {
     bool ok = timedMount();
@@ -273,14 +312,7 @@ void loggerUpdate(const GpsFix& fix, GpsStatus st, uint32_t fixCount) {
         if (health.state == SdState::ARMED) {
           bool go = START_WITHOUT_MOVEMENT ||
                     triggerOnRecord(trigger, good, fix.speedMph);
-          if (go) {
-            bool ok = openTripFile(fix);
-            if (sdOnFileResult(health, ok, millis())) {
-              dropCard();                    // could not create the file: release the card and retry the mount
-            } else if (spaceIsFull(space)) {
-              stopFull();
-            }
-          }
+          if (go) startTrip(fix);
         } else if (moving) {
           dropped++;                         // driving, but no card (UNMOUNTED) or no space (FULL)
         }
@@ -309,6 +341,32 @@ void loggerLogElm(const ElmRecord& e, uint32_t tMs) {
   } else if (health.state == SdState::ARMED) {
     preRollPush(preroll, rec, n);            // keep the lead-in to the drive, like GPS records
   }
+}
+
+// Speed from the car (OBD PID 0D, km/h). Starts the trip when the car has been moving for a few readings, so a
+// drive is still recorded when the GPS has no fix yet. A reading that is not OK restarts the count.
+void loggerNoteObdSpeed(bool readingOk, float kmh) {
+  if (health.state != SdState::ARMED) { triggerReset(obdTrigger); return; }
+  if (triggerOnObdSpeed(obdTrigger, readingOk, kmh)) startTrip(lastFix);
+}
+
+// The car's answers to "which PIDs do you support". Kept in memory and written near the start of each trip file
+// (a lead-in buffer would have overwritten them long before the drive began). If a file is already open they
+// are written now.
+void loggerSetProbe(const ElmRecord* recs, const uint32_t* tMs, uint8_t n) {
+  probeN = n > PROBE_MAX ? PROBE_MAX : n;
+  for (uint8_t i = 0; i < probeN; i++) { probeRec[i] = recs[i]; probeT[i] = tMs[i]; }
+  if (health.state == SdState::LOGGING) {
+    for (uint8_t i = 0; i < probeN; i++) loggerLogElm(probeRec[i], probeT[i]);
+  }
+}
+
+// One-second health record. Only written while a file is open (it would crowd the lead-in buffer otherwise).
+void loggerLogHealth(const HealthRecord& h, uint32_t tMs) {
+  if (health.state != SdState::LOGGING) return;
+  uint8_t rec[LOG_MAX_RECORD];
+  size_t n = encodeHealth(h, seq++, tMs, rec, sizeof rec);
+  if (n) appendLive(rec, n);
 }
 
 SdState  loggerState()         { return health.state; }

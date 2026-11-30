@@ -262,6 +262,33 @@ static void test_boot_reason_names() {
   TEST_ASSERT_EQUAL_STRING("unknown", bootReasonName(200));
 }
 
+static void test_health_record_round_trip() {
+  uint8_t out[LOG_MAX_RECORD];
+  HealthRecord h = {1050000u, 20000u, 90000u, 7u, 3u, 123456u};
+  size_t n = encodeHealth(h, 9, 5000, out, sizeof out);
+  TEST_ASSERT_EQUAL(LOG_HEADER_BYTES + HEALTH_PAYLOAD_BYTES + LOG_CRC_BYTES, n);
+  Record rec; size_t used;
+  TEST_ASSERT_EQUAL((int)DecodeResult::OK, (int)decodeRecord(out, n, rec, used));
+  TEST_ASSERT_EQUAL(REC_HEALTH, rec.type);
+  HealthRecord d = {};
+  TEST_ASSERT_TRUE(decodeHealth(rec, d));
+  TEST_ASSERT_EQUAL_UINT32(1050000u, d.maxLoopUs);
+  TEST_ASSERT_EQUAL_UINT32(20000u, d.maxFlushUs);
+  TEST_ASSERT_EQUAL_UINT32(90000u, d.maxDisplayUs);
+  TEST_ASSERT_EQUAL_UINT32(7u, d.dropped);
+  TEST_ASSERT_EQUAL_UINT32(3u, d.queueDrops);
+  TEST_ASSERT_EQUAL_UINT32(123456u, d.freeHeap);
+}
+
+static void test_health_decode_rejects_wrong_type_or_length() {
+  Record rec = {};
+  HealthRecord d;
+  rec.type = REC_BOOT; rec.len = HEALTH_PAYLOAD_BYTES;
+  TEST_ASSERT_FALSE(decodeHealth(rec, d));
+  rec.type = REC_HEALTH; rec.len = HEALTH_PAYLOAD_BYTES - 1;
+  TEST_ASSERT_FALSE(decodeHealth(rec, d));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_crc_known_vector);
@@ -286,5 +313,7 @@ int main() {
   RUN_TEST(test_boot_record_round_trip);
   RUN_TEST(test_boot_decode_rejects_wrong_type_or_length);
   RUN_TEST(test_boot_reason_names);
+  RUN_TEST(test_health_record_round_trip);
+  RUN_TEST(test_health_decode_rejects_wrong_type_or_length);
   return UNITY_END();
 }

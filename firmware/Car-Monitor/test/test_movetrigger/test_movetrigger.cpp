@@ -53,6 +53,25 @@ void test_reset_and_custom_settings() {
   TEST_ASSERT_TRUE(triggerOnRecord(t, true, 1.0f, 0.5f, 1));   // bench setting: tiny threshold, one record
 }
 
+void test_obd_speed_needs_consecutive_readings() {
+  MoveTrigger t;
+  for (int i = 0; i < START_CONSECUTIVE - 1; i++) TEST_ASSERT_FALSE(triggerOnObdSpeed(t, true, 40.0f));
+  TEST_ASSERT_TRUE(triggerOnObdSpeed(t, true, 40.0f));
+}
+void test_obd_speed_converts_kmh_to_mph() {
+  MoveTrigger t;
+  for (int i = 0; i < 20; i++) TEST_ASSERT_FALSE(triggerOnObdSpeed(t, true, 8.0f));    // 8 km/h = 4.97 mph: not moving
+  for (int i = 0; i < START_CONSECUTIVE - 1; i++) triggerOnObdSpeed(t, true, 9.0f);   // 9 km/h = 5.59 mph: moving
+  TEST_ASSERT_TRUE(triggerOnObdSpeed(t, true, 9.0f));
+}
+void test_obd_failed_reading_restarts_the_count() {
+  MoveTrigger t;
+  for (int i = 0; i < START_CONSECUTIVE - 1; i++) triggerOnObdSpeed(t, true, 50.0f);
+  TEST_ASSERT_FALSE(triggerOnObdSpeed(t, false, 50.0f));       // NO DATA: the raw bytes must not be trusted
+  TEST_ASSERT_EQUAL_UINT8(0, t.streak);
+  TEST_ASSERT_FALSE(triggerOnObdSpeed(t, true, 50.0f));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_needs_consecutive_records);
@@ -63,5 +82,8 @@ int main() {
   RUN_TEST(test_keeps_returning_true_while_moving);
   RUN_TEST(test_streak_does_not_overflow);
   RUN_TEST(test_reset_and_custom_settings);
+  RUN_TEST(test_obd_speed_needs_consecutive_readings);
+  RUN_TEST(test_obd_speed_converts_kmh_to_mph);
+  RUN_TEST(test_obd_failed_reading_restarts_the_count);
   return UNITY_END();
 }
