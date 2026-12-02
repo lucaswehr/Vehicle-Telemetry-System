@@ -1,4 +1,7 @@
+
 # Car Health Monitor and Drive Logger
+
+<img width="1855" height="792" alt="image" src="https://github.com/user-attachments/assets/c74ef5e6-cedd-4533-9bcc-bdffe05aeea5" />
 
 An ESP32-based device for a 2001 Ford Taurus that reads GPS, motion, and engine data, logs it reliably, and shows the useful parts on a small display. The product is the car monitor, but the point of the project is the firmware engineering underneath it.
 
