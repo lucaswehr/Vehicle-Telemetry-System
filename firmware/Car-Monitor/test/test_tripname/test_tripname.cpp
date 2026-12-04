@@ -174,6 +174,49 @@ void test_parse_accepts_what_tripname_makes() {
   TEST_ASSERT_EQUAL_UINT32(261109123u, k);
 }
 
+static void test_clock_evening_is_previous_local_day() {
+  LocalClock c;
+  TEST_ASSERT_TRUE(utcToLocalClock(241126, 52418, -8, c));      // 05:24:18 UTC on 24 Nov 2026
+  TEST_ASSERT_EQUAL_UINT8(23, c.day);
+  TEST_ASSERT_EQUAL_UINT8(11, c.month);
+  TEST_ASSERT_EQUAL_UINT8(21, c.hour);
+  TEST_ASSERT_EQUAL_UINT8(24, c.minute);
+  TEST_ASSERT_EQUAL_UINT8(18, c.second);
+}
+
+static void test_clock_rolls_back_over_new_year() {
+  LocalClock c;
+  TEST_ASSERT_TRUE(utcToLocalClock(10127, 10000, -8, c));       // 01:00 UTC on 1 Jan 2027
+  TEST_ASSERT_EQUAL_UINT8(31, c.day);
+  TEST_ASSERT_EQUAL_UINT8(12, c.month);
+  TEST_ASSERT_EQUAL_UINT8(17, c.hour);
+}
+
+static void test_clock_rolls_forward_on_leap_day() {
+  LocalClock c;
+  TEST_ASSERT_TRUE(utcToLocalClock(280228, 233000, 2, c));      // 23:30 UTC on 28 Feb 2028, UTC+2
+  TEST_ASSERT_EQUAL_UINT8(29, c.day);
+  TEST_ASSERT_EQUAL_UINT8(2, c.month);
+  TEST_ASSERT_EQUAL_UINT8(1, c.hour);
+  TEST_ASSERT_EQUAL_UINT8(30, c.minute);
+}
+
+static void test_clock_with_daylight_time() {
+  LocalClock c;
+  int off = -8 + (usDstActive(150626, 200000, -8) ? 1 : 0);
+  TEST_ASSERT_EQUAL_INT32(-7, off);
+  TEST_ASSERT_TRUE(utcToLocalClock(150626, 200000, off, c));    // 20:00 UTC in June
+  TEST_ASSERT_EQUAL_UINT8(13, c.hour);
+  TEST_ASSERT_EQUAL_UINT8(15, c.day);
+}
+
+static void test_clock_rejects_bad_input() {
+  LocalClock c;
+  TEST_ASSERT_FALSE(utcToLocalClock(0, 52418, -8, c));          // GPS has no date yet
+  TEST_ASSERT_FALSE(utcToLocalClock(241126, 246100, -8, c));    // not a time
+  TEST_ASSERT_FALSE(utcToLocalClock(241126, 52418, 30, c));     // offset out of range
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_name_format);
@@ -198,6 +241,11 @@ int main() {
   RUN_TEST(test_dst_other_us_zone);
   RUN_TEST(test_dst_rejects_bad_input);
   RUN_TEST(test_local_date_uses_dst);
+  RUN_TEST(test_clock_evening_is_previous_local_day);
+  RUN_TEST(test_clock_rolls_back_over_new_year);
+  RUN_TEST(test_clock_rolls_forward_on_leap_day);
+  RUN_TEST(test_clock_with_daylight_time);
+  RUN_TEST(test_clock_rejects_bad_input);
   RUN_TEST(test_parse_dated_names);
   RUN_TEST(test_parse_old_style_names);
   RUN_TEST(test_parse_rejects_other_files);

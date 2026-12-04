@@ -47,6 +47,19 @@ bool utcToLocalDate(uint32_t utcDdmmyy, uint32_t utcHhmmss, int offsetHours, uin
   return true;
 }
 
+bool utcToLocalClock(uint32_t utcDdmmyy, uint32_t utcHhmmss, int offsetHours, LocalClock& out) {
+  uint32_t local;
+  if (!utcToLocalDate(utcDdmmyy, utcHhmmss, offsetHours, local)) return false;   // validates every input
+  int hh = (int)(utcHhmmss / 10000);
+  int h = ((hh + offsetHours) % 24 + 24) % 24;
+  out.day = (uint8_t)(local / 10000);
+  out.month = (uint8_t)((local / 100) % 100);
+  out.hour = (uint8_t)h;
+  out.minute = (uint8_t)((utcHhmmss / 100) % 100);
+  out.second = (uint8_t)(utcHhmmss % 100);
+  return true;
+}
+
 // 0 = Sunday ... 6 = Saturday (Sakamoto's method).
 static int dayOfWeek(int y, int m, int d) {
   static const int t[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};

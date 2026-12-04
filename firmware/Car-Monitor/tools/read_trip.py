@@ -6,8 +6,14 @@ Format (little-endian):
   record      : magic 0xA5, type, len, seq(u32), tMs(u32), payload, crc16(u16)
   GPS payload : latE7(i32) lonE7(i32) speedCentiMph(u16) altDeciM(i16)
                 headingDeci(u16) sats(u8) status(u8) utcMs(u32)    (20 bytes)
+  OBD payload : pid(u8) status(u8) nbytes(u8) raw[4]               (7 bytes)
+  boot payload: reason(u8), an ESP32 esp_reset_reason() value        (1 byte, type 4)
+  health payload: maxLoopUs, maxFlushUs, maxDisplayUs, dropped, queueDrops, freeHeap (6 x u32, 24 bytes, type 5;
+                  written once a second: worst timings of that second and counters since boot)
   CRC         : CRC-16/CCITT-FALSE over magic..payload
-Status byte: 0 = LINK_LOST, 1 = NO_FIX, 2 = OK (trustworthy position)
+GPS status byte: 0 = LINK_LOST, 1 = NO_FIX, 2 = OK (trustworthy position)
+OBD status byte: 0 = OK, 1 = NO_DATA, 2 = ERROR. Only OK records carry data; the raw bytes are
+exactly what the car sent, and are converted to units here (see OBD_PIDS).
 """
 import argparse
 import math
@@ -18,9 +24,84 @@ MAGIC = 0xA5
 HEADER_LEN = 11
 MAX_PAYLOAD = 64
 REC_GPS = 1
+REC_ELM = 3
+REC_BOOT = 4
+REC_HEALTH = 5
+HEALTH_FMT = "<6I"
+HEALTH_LEN = struct.calcsize(HEALTH_FMT)  # 24
+HEALTH_KEYS = ("loop_us", "flush_us", "display_us", "dropped", "queue_drops", "free_heap")
 MIN_MOVING_MPH = 5.0  # below this, GPS speed/position noise dominates
 GPS_FMT = "<iiHhHBBI"
 GPS_LEN = struct.calcsize(GPS_FMT)  # 20
+ELM_FMT = "<BBB4s"
+ELM_LEN = struct.calcsize(ELM_FMT)  # 7
+ELM_OK, ELM_NO_DATA, ELM_ERROR = 0, 1, 2
+PID_ADAPTER_VOLTAGE = 0xF0
+# PIDs 00/20/40/60 are not readings: each answers with a 32-bit "which PIDs do you support" list.
+SUPPORT_PIDS = (0x00, 0x20, 0x40, 0x60)
+BOOT_REASONS = {0: "unknown", 1: "power-on", 2: "reset button", 3: "software restart", 4: "crash",
+                5: "interrupt watchdog", 6: "task watchdog", 7: "watchdog", 8: "deep sleep wake",
+                9: "brownout", 10: "SDIO reset"}
+
+# pid: (name, unit, minimum data bytes, formula(raw bytes) -> value). Mirrors lib/elm_parse.
+OBD_PIDS = {
+    0x04: ("engine load",     "%",    1, lambda r: r[0] * 100 / 255),
+    0x05: ("coolant temp",    "C",    1, lambda r: r[0] - 40),
+    0x06: ("short fuel trim", "%",    1, lambda r: (r[0] - 128) * 100 / 128),
+    0x07: ("long fuel trim",  "%",    1, lambda r: (r[0] - 128) * 100 / 128),
+    0x0B: ("intake MAP",      "kPa",  1, lambda r: r[0]),
+    0x0C: ("RPM",             "rpm",  2, lambda r: (r[0] * 256 + r[1]) / 4),
+    0x0D: ("vehicle speed",   "km/h", 1, lambda r: r[0]),
+    0x0E: ("timing advance",  "deg",  1, lambda r: r[0] / 2 - 64),
+    0x0F: ("intake air temp", "C",    1, lambda r: r[0] - 40),
+    0x10: ("MAF",             "g/s",  2, lambda r: (r[0] * 256 + r[1]) / 100),
+    0x11: ("throttle",        "%",    1, lambda r: r[0] * 100 / 255),
+    0x42: ("ECU voltage",     "V",    2, lambda r: (r[0] * 256 + r[1]) / 1000),
+    PID_ADAPTER_VOLTAGE: ("adapter voltage", "V", 2, lambda r: (r[0] * 256 + r[1]) / 1000),
+}
+ELM_STATUS_NAMES = {ELM_OK: "OK", ELM_NO_DATA: "NO_DATA", ELM_ERROR: "ERROR"}
+
+
+def obd_value(pid, status, raw):
+    """Converted reading, or None when the record has no usable data (never 0 for NO DATA)."""
+    if status != ELM_OK or pid not in OBD_PIDS:
+        return None
+    name, unit, need, fn = OBD_PIDS[pid]
+    if len(raw) < need:
+        return None
+    return fn(raw)
+
+
+def obd_name(pid):
+    return OBD_PIDS[pid][0] if pid in OBD_PIDS else f"PID {pid:02X}"
+
+
+def obd_unit(pid):
+    return OBD_PIDS[pid][1] if pid in OBD_PIDS else ""
+
+
+def rec_desc(r):
+    """Short description of a record, for the stall list."""
+    if "obd_status" in r:
+        return "OBD " + ("voltage" if r["pid"] == PID_ADAPTER_VOLTAGE else f"{r['pid']:02X}")
+    if "status" in r:
+        return "GPS"
+    if "boot_reason" in r:
+        return "boot"
+    if "health" in r:
+        return "health"
+    return f"type {r['type']}"
+
+
+def supported_pids(obd):
+    """PIDs the car reported as supported (from the PID 00/20/40/60 answers), sorted; [] if none were logged."""
+    found = set()
+    for r in obd:
+        if r["pid"] in SUPPORT_PIDS and r["obd_status"] == ELM_OK and len(r["raw"]) == 4:
+            for i in range(32):
+                if r["raw"][i // 8] & (0x80 >> (i % 8)):
+                    found.add(r["pid"] + i + 1)
+    return sorted(found)
 
 
 def crc16(data: bytes) -> int:
@@ -44,7 +125,7 @@ def parse(data: bytes):
     """Walk the file. Returns (records, stats). Bad data costs one byte, then we resync."""
     stats = dict(version=None, header_ok=False, records=0, crc_failures=0,
                  bytes_skipped=0, unknown_types=0, seq_gaps=0, seq_missing=0,
-                 time_gaps=0, time_gap_ms=0, truncated_tail=0)
+                 time_gaps=0, time_gap_ms=0, truncated_tail=0, bad_obd=0, gaps=[])
     if data[:4] != b"TLOG" or len(data) < 5:
         return [], stats
     stats["header_ok"] = True
@@ -90,18 +171,39 @@ def parse(data: bytes):
                 stats["seq_missing"] += seq - expect_seq
         expect_seq = seq + 1
 
-        if last_t is not None and tms - last_t > 1000:
+        # The boot record and the supported-PID answers are written when the file is opened, but stamped with the time
+        # they happened (the answers can be minutes older than the trip). They are not part of the live timeline, so
+        # they must not create a stall or move the start of the run.
+        at_open = rtype == REC_BOOT or (rtype == REC_ELM and length == ELM_LEN and payload[0] in SUPPORT_PIDS)
+        gap_ms = tms - last_t if (last_t is not None and not at_open) else 0
+        if gap_ms > 1000:
             stats["time_gaps"] += 1
-            stats["time_gap_ms"] += tms - last_t
-        last_t = tms
+            stats["time_gap_ms"] += gap_ms
+            stats["gaps"].append([last_t, gap_ms, len(recs) - 1])     # filled in below once the next record is built
+        if not at_open:
+            last_t = tms
 
         rec = dict(type=rtype, seq=seq, tms=tms)
         if rtype == REC_GPS and length == GPS_LEN:
             lat, lon, spd, alt, hdg, sats, status, utc = struct.unpack(GPS_FMT, payload)
             rec.update(lat=lat / 1e7, lon=lon / 1e7, mph=spd / 100.0, alt_m=alt / 10.0,
                        heading=hdg / 10.0, sats=sats, status=status, utc_ms=utc)
+        elif rtype == REC_ELM and length == ELM_LEN:
+            pid, status, nbytes, raw = struct.unpack(ELM_FMT, payload)
+            if status > ELM_ERROR or nbytes > 4 or (status != ELM_OK and nbytes != 0):
+                stats["bad_obd"] += 1          # CRC was fine but the contents make no sense
+            else:
+                raw = raw[:nbytes]
+                rec.update(pid=pid, obd_status=status, raw=raw,
+                           value=obd_value(pid, status, raw))
+        elif rtype == REC_BOOT and length == 1:
+            rec.update(boot_reason=payload[0])
+        elif rtype == REC_HEALTH and length == HEALTH_LEN:
+            rec.update(health=dict(zip(HEALTH_KEYS, struct.unpack(HEALTH_FMT, payload))))
         else:
             stats["unknown_types"] += 1
+        if gap_ms > 1000:
+            stats["gaps"][-1].append(len(recs))                         # index of the record after the gap
         recs.append(rec)
         stats["records"] += 1
         i += total
@@ -113,8 +215,65 @@ def fmt_utc(ms):
     return f"{s // 3600:02d}:{(s // 60) % 60:02d}:{s % 60:02d} UTC"
 
 
-def summarize(path, recs, st):
+def summarize_obd(obd):
+    live = [r for r in obd if r["pid"] not in SUPPORT_PIDS]      # the supported-PID answers are older than the trip
+    span = (live[-1]["tms"] - live[0]["tms"]) / 1000.0 if live else 0.0
+    ok = sum(1 for r in obd if r["obd_status"] == ELM_OK)
+    nd = sum(1 for r in obd if r["obd_status"] == ELM_NO_DATA)
+    er = sum(1 for r in obd if r["obd_status"] == ELM_ERROR)
+    rate = f", {len(obd) / span:.1f} records/s" if span > 0 else ""
+    print(f"  OBD records:         {len(obd)} (OK {ok}, NO_DATA {nd}, ERROR {er}){rate}")
+    print("  OBD readings (OK only; NO DATA / ERROR are counted, never averaged in):")
+    print(f"    {'signal':<16} {'n':>6} {'min':>9} {'mean':>9} {'max':>9}  unit   NO_DATA ERROR")
+    pids = sorted({r["pid"] for r in obd} - set(SUPPORT_PIDS))
+    for pid in pids:
+        rs = [r for r in obd if r["pid"] == pid]
+        vals = [r["value"] for r in rs if r["value"] is not None]
+        n_nd = sum(1 for r in rs if r["obd_status"] == ELM_NO_DATA)
+        n_er = sum(1 for r in rs if r["obd_status"] == ELM_ERROR)
+        if vals:
+            stat = f"{min(vals):>9.1f} {sum(vals) / len(vals):>9.1f} {max(vals):>9.1f}"
+        else:
+            stat = f"{'-':>9} {'-':>9} {'-':>9}"
+        print(f"    {obd_name(pid):<16} {len(vals):>6} {stat}  {obd_unit(pid):<6} {n_nd:>7} {n_er:>5}")
+
+
+def stall_cause(gap_ms, h):
+    """Best guess at what froze the main loop, from the health record that covers the stall."""
+    if h is None:
+        return "no health record after it"
+    gap_us = gap_ms * 1000
+    parts = f"loop {h['loop_us'] / 1000:.0f} ms, SD flush {h['flush_us'] / 1000:.0f} ms, display {h['display_us'] / 1000:.0f} ms"
+    if h["flush_us"] >= 0.8 * gap_us:
+        why = "SD flush"
+    elif h["display_us"] >= 0.8 * gap_us:
+        why = "display"
+    elif h["loop_us"] >= 0.8 * gap_us:
+        why = "something else in the loop (not the flush or the display)"
+    else:
+        why = "not the main loop (the data stopped arriving)"
+    return f"{why}  [{parts}]"
+
+
+def summarize_health(health):
+    n = len(health)
+    print(f"  health records:      {n} (worst values per second, whole file)")
+    for key, label, scale, unit in (("loop_us", "slowest loop pass", 1000, "ms"),
+                                    ("flush_us", "slowest SD flush", 1000, "ms"),
+                                    ("display_us", "slowest display update", 1000, "ms")):
+        vals = [r["health"][key] for r in health]
+        slow = sum(1 for v in vals if v > 500000)
+        print(f"    {label:<24} max {max(vals) / scale:8.1f} {unit}   seconds over 500 ms: {slow}")
+    last = health[-1]["health"]
+    print(f"    dropped records: {last['dropped']}   OBD queue drops: {last['queue_drops']}   "
+          f"free RAM: {min(r['health']['free_heap'] for r in health) / 1024:.0f} KB at the lowest")
+
+
+def summarize(path, recs, st, show_gaps=False):
     gps = [r for r in recs if "status" in r]
+    obd = [r for r in recs if "obd_status" in r]
+    boots = [r for r in recs if "boot_reason" in r]
+    health = [r for r in recs if "health" in r]
     print(path)
     if not st["header_ok"]:
         print("  NOT A TLOG FILE (bad header)")
@@ -125,10 +284,32 @@ def summarize(path, recs, st):
     print(f"  bytes skipped:       {st['bytes_skipped']}")
     print(f"  sequence gaps:       {st['seq_gaps']}  ({st['seq_missing']} records missing)")
     print(f"  logging stalls >1s:  {st['time_gaps']}  ({st['time_gap_ms'] / 1000:.1f} s total)")
+    for b in boots:
+        why = BOOT_REASONS.get(b["boot_reason"], f"unknown ({b['boot_reason']})")
+        print(f"  board restarted because: {why} (running {b['tms'] / 1000.0:.1f} s when this file was opened)")
+    if show_gaps and st["gaps"]:
+        print("  stalls (time into run, length, record before -> record after):")
+        for t0, ms, before, *after in st["gaps"]:
+            nxt = rec_desc(recs[after[0]]) if after else "?"
+            line = f"    {t0 / 1000.0:9.1f} s  {ms / 1000.0:6.2f} s  {rec_desc(recs[before])} -> {nxt}"
+            if health:                                   # the first health record written after the stall covers it
+                h = next((r["health"] for r in health if r["tms"] >= t0 + ms), None)
+                line += "   cause: " + stall_cause(ms, h)
+            print(line)
     if st["truncated_tail"]:
         print(f"  truncated last record: {st['truncated_tail']} bytes (power cut mid-write)")
     if st["unknown_types"]:
         print(f"  unknown record types: {st['unknown_types']}")
+    if st["bad_obd"]:
+        print(f"  OBD records with impossible contents: {st['bad_obd']}")
+    if health:
+        summarize_health(health)
+    if obd:
+        summarize_obd(obd)
+        sup = supported_pids(obd)
+        if sup:
+            print("  PIDs this car supports: " + " ".join(f"{p:02X}" for p in sup))
+            print(f"    fuel tank level (2F): {'yes' if 0x2F in sup else 'no'}   MAF airflow (10): {'yes' if 0x10 in sup else 'no'}")
     if not gps:
         return
 
@@ -168,13 +349,15 @@ def main():
     ap = argparse.ArgumentParser(description="Summarize a TLOG trip file")
     ap.add_argument("file")
     ap.add_argument("--csv", help="write GPS records to this CSV file")
+    ap.add_argument("--obd-csv", help="write OBD records to this CSV file (one row per reading)")
+    ap.add_argument("--gaps", action="store_true", help="list every logging stall over 1 s and what was logged either side")
     ap.add_argument("--plot", action="store_true", help="plot the route and speed (needs matplotlib)")
     args = ap.parse_args()
 
     with open(args.file, "rb") as f:
         data = f.read()
     recs, st = parse(data)
-    summarize(args.file, recs, st)
+    summarize(args.file, recs, st, args.gaps)
 
     gps = [r for r in recs if "status" in r]
     if args.csv:
@@ -184,6 +367,15 @@ def main():
                 f.write(f"{r['seq']},{r['tms']},{r['status']},{r['lat']:.7f},{r['lon']:.7f},"
                         f"{r['mph']:.2f},{r['alt_m']:.1f},{r['heading']:.1f},{r['sats']},{r['utc_ms']}\n")
         print(f"  wrote {len(gps)} rows to {args.csv}")
+    if args.obd_csv:
+        obd = [r for r in recs if "obd_status" in r]
+        with open(args.obd_csv, "w") as f:
+            f.write("seq,t_ms,pid,signal,status,value,unit,raw_hex\n")
+            for r in obd:
+                v = "" if r["value"] is None else f"{r['value']:.3f}"
+                f.write(f"{r['seq']},{r['tms']},{r['pid']:02X},{obd_name(r['pid'])},"
+                        f"{ELM_STATUS_NAMES[r['obd_status']]},{v},{obd_unit(r['pid'])},{r['raw'].hex()}\n")
+        print(f"  wrote {len(obd)} rows to {args.obd_csv}")
     if args.plot:
         try:
             import matplotlib.pyplot as plt
@@ -204,4 +396,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main()

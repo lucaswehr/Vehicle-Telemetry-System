@@ -59,6 +59,73 @@ size_t encodeGps(const GpsRecord& g, uint32_t seq, uint32_t tMs,
   return encodeRecord(REC_GPS, seq, tMs, p, GPS_PAYLOAD_BYTES, out, cap);
 }
 
+static bool elmValid(const ElmRecord& e) {
+  if (e.status > ELM_STATUS_ERROR) return false;
+  if (e.nbytes > ELM_RAW_MAX) return false;
+  if (e.status != ELM_STATUS_OK && e.nbytes != 0) return false;
+  return true;
+}
+
+size_t encodeElm(const ElmRecord& e, uint32_t seq, uint32_t tMs,
+                 uint8_t* out, size_t cap) {
+  if (!elmValid(e)) return 0;
+  uint8_t p[ELM_PAYLOAD_BYTES] = {0};
+  p[0] = e.pid;
+  p[1] = e.status;
+  p[2] = e.nbytes;
+  for (uint8_t i = 0; i < e.nbytes; i++) p[3 + i] = e.raw[i];   // bytes past nbytes stay zero
+  return encodeRecord(REC_ELM, seq, tMs, p, ELM_PAYLOAD_BYTES, out, cap);
+}
+
+size_t encodeBoot(const BootRecord& b, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap) {
+  uint8_t p[BOOT_PAYLOAD_BYTES] = {b.reason};
+  return encodeRecord(REC_BOOT, seq, tMs, p, BOOT_PAYLOAD_BYTES, out, cap);
+}
+
+bool decodeBoot(const Record& rec, BootRecord& b) {
+  if (rec.type != REC_BOOT || rec.len != BOOT_PAYLOAD_BYTES) return false;
+  b.reason = rec.payload[0];
+  return true;
+}
+
+size_t encodeHealth(const HealthRecord& h, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap) {
+  uint8_t p[HEALTH_PAYLOAD_BYTES];
+  put32(p + 0,  h.maxLoopUs);
+  put32(p + 4,  h.maxFlushUs);
+  put32(p + 8,  h.maxDisplayUs);
+  put32(p + 12, h.dropped);
+  put32(p + 16, h.queueDrops);
+  put32(p + 20, h.freeHeap);
+  return encodeRecord(REC_HEALTH, seq, tMs, p, HEALTH_PAYLOAD_BYTES, out, cap);
+}
+
+bool decodeHealth(const Record& rec, HealthRecord& h) {
+  if (rec.type != REC_HEALTH || rec.len != HEALTH_PAYLOAD_BYTES) return false;
+  h.maxLoopUs    = get32(rec.payload + 0);
+  h.maxFlushUs   = get32(rec.payload + 4);
+  h.maxDisplayUs = get32(rec.payload + 8);
+  h.dropped      = get32(rec.payload + 12);
+  h.queueDrops   = get32(rec.payload + 16);
+  h.freeHeap     = get32(rec.payload + 20);
+  return true;
+}
+
+const char* bootReasonName(uint8_t reason) {
+  switch (reason) {
+    case BOOT_POWERON:   return "power-on";
+    case BOOT_EXTERNAL:  return "reset button";
+    case BOOT_SOFTWARE:  return "software restart";
+    case BOOT_PANIC:     return "crash";
+    case BOOT_INT_WDT:   return "interrupt watchdog";
+    case BOOT_TASK_WDT:  return "task watchdog";
+    case BOOT_WDT:       return "watchdog";
+    case BOOT_DEEPSLEEP: return "deep sleep wake";
+    case BOOT_BROWNOUT:  return "brownout";
+    case BOOT_SDIO:      return "SDIO reset";
+    default:             return "unknown";
+  }
+}
+
 DecodeResult decodeRecord(const uint8_t* buf, size_t n, Record& rec, size_t& consumed) {
   consumed = 0;
   if (n == 0) return DecodeResult::NEED_MORE;
@@ -97,5 +164,17 @@ bool decodeGps(const Record& rec, GpsRecord& g) {
   g.sats          = p[14];
   g.status        = p[15];
   g.utcMs         = get32(p + 16);
+  return true;
+}
+
+bool decodeElm(const Record& rec, ElmRecord& e) {
+  if (rec.type != REC_ELM || rec.len != ELM_PAYLOAD_BYTES) return false;
+  ElmRecord t;
+  t.pid    = rec.payload[0];
+  t.status = rec.payload[1];
+  t.nbytes = rec.payload[2];
+  for (uint8_t i = 0; i < ELM_RAW_MAX; i++) t.raw[i] = rec.payload[3 + i];
+  if (!elmValid(t)) return false;
+  e = t;
   return true;
 }

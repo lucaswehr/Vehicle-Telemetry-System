@@ -10,8 +10,34 @@ constexpr size_t  LOG_CRC_BYTES         = 2;
 constexpr size_t  LOG_MAX_PAYLOAD       = 64;
 constexpr size_t  LOG_MAX_RECORD        = LOG_HEADER_BYTES + LOG_MAX_PAYLOAD + LOG_CRC_BYTES;
 constexpr size_t  GPS_PAYLOAD_BYTES     = 20;
+constexpr size_t  ELM_PAYLOAD_BYTES     = 7;
+constexpr size_t  BOOT_PAYLOAD_BYTES    = 1;
+constexpr size_t  HEALTH_PAYLOAD_BYTES  = 24;
+constexpr uint8_t ELM_RAW_MAX           = 4;      // longest mode 01 answer we store (4 data bytes)
 
-enum RecordType : uint8_t { REC_GPS = 1, REC_IMU = 2, REC_ELM = 3 };
+// Status of one OBD reading. Anything but OK carries no data, so NO DATA can never look like 0.
+constexpr uint8_t ELM_STATUS_OK         = 0;
+constexpr uint8_t ELM_STATUS_NO_DATA    = 1;
+constexpr uint8_t ELM_STATUS_ERROR      = 2;      // adapter/bus error, bad reply, unsupported PID
+
+// Pseudo-PID for the adapter's own battery voltage (ATRV): millivolts, big-endian, in raw[0..1].
+constexpr uint8_t ELM_PID_ADAPTER_VOLTAGE = 0xF0;
+
+enum RecordType : uint8_t { REC_GPS = 1, REC_IMU = 2, REC_ELM = 3, REC_BOOT = 4, REC_HEALTH = 5 };
+
+// Why the board last restarted. The numbers are the ESP32's own esp_reset_reason_t values, stored as they come.
+constexpr uint8_t BOOT_UNKNOWN   = 0;
+constexpr uint8_t BOOT_POWERON   = 1;    // power was applied (key on, plugged in)
+constexpr uint8_t BOOT_EXTERNAL  = 2;    // reset pin / button
+constexpr uint8_t BOOT_SOFTWARE  = 3;    // the firmware asked for it
+constexpr uint8_t BOOT_PANIC     = 4;    // crash
+constexpr uint8_t BOOT_INT_WDT   = 5;    // watchdogs: something hung
+constexpr uint8_t BOOT_TASK_WDT  = 6;
+constexpr uint8_t BOOT_WDT       = 7;
+constexpr uint8_t BOOT_DEEPSLEEP = 8;
+constexpr uint8_t BOOT_BROWNOUT  = 9;    // the supply voltage dipped too low
+constexpr uint8_t BOOT_SDIO      = 10;
+const char* bootReasonName(uint8_t reason);   // "power-on", "brownout", ...; "unknown" for any other number
 
 struct GpsRecord {
   int32_t  latE7;           // degrees * 1e7
@@ -22,6 +48,28 @@ struct GpsRecord {
   uint8_t  sats;
   uint8_t  status;          // 0 LINK_LOST, 1 NO_FIX, 2 OK
   uint32_t utcMs;           // GPS time of day in ms
+};
+
+struct ElmRecord {
+  uint8_t pid;                  // mode 01 PID, or ELM_PID_ADAPTER_VOLTAGE
+  uint8_t status;               // ELM_STATUS_*
+  uint8_t nbytes;               // valid bytes in raw (0 unless status is OK)
+  uint8_t raw[ELM_RAW_MAX];     // data bytes exactly as the car sent them (A, B, C, D)
+};
+
+struct BootRecord {
+  uint8_t reason;           // BOOT_*
+};
+
+// Once a second while logging: the worst timings of the last second and a few counters, so a stall in the
+// log can be traced to what caused it. Times are in microseconds; the counters are totals since boot.
+struct HealthRecord {
+  uint32_t maxLoopUs;       // slowest main-loop pass
+  uint32_t maxFlushUs;      // slowest SD flush
+  uint32_t maxDisplayUs;    // slowest screen update
+  uint32_t dropped;         // records lost so far (card unavailable or write failed)
+  uint32_t queueDrops;      // OBD readings lost between the Bluetooth task and the main loop
+  uint32_t freeHeap;        // free RAM in bytes
 };
 
 struct Record {
@@ -46,6 +94,11 @@ size_t encodeRecord(uint8_t type, uint32_t seq, uint32_t tMs,
 size_t encodeGps(const GpsRecord& g, uint32_t seq, uint32_t tMs,
                  uint8_t* out, size_t cap);
 
+// Returns 0 (nothing written) if nbytes > 4, if status > 2, or if status is not OK but nbytes != 0.
+// Unused raw bytes are written as zero, so identical readings give identical records.
+size_t encodeElm(const ElmRecord& e, uint32_t seq, uint32_t tMs,
+                 uint8_t* out, size_t cap);
+
 // Decode one record from the start of buf.
 //   OK:        consumed = record size
 //   NEED_MORE: consumed = 0 (wait for more bytes)
@@ -53,3 +106,13 @@ size_t encodeGps(const GpsRecord& g, uint32_t seq, uint32_t tMs,
 DecodeResult decodeRecord(const uint8_t* buf, size_t n, Record& rec, size_t& consumed);
 
 bool decodeGps(const Record& rec, GpsRecord& g);
+
+// One byte: the reset reason. Any byte value is accepted (an unknown number is still worth keeping).
+size_t encodeBoot(const BootRecord& b, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap);
+bool decodeBoot(const Record& rec, BootRecord& b);   // false for the wrong type or length
+
+size_t encodeHealth(const HealthRecord& h, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap);
+bool decodeHealth(const Record& rec, HealthRecord& h);   // false for the wrong type or length
+
+// False for the wrong type or length, status > 2, nbytes > 4, or status != OK with nbytes != 0.
+bool decodeElm(const Record& rec, ElmRecord& e);
