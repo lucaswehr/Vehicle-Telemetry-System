@@ -38,8 +38,6 @@ static char     path[40] = "";
 static SdHealth health;
 static SdSpace  space;
 static MoveTrigger trigger;                  // start of drive, from the GPS speed
-static MoveTrigger obdTrigger;               // start of drive, from the car's own speed (works without a GPS fix)
-static GpsFix   lastFix;                     // newest GPS data, used to name a file that OBD speed started
 static const uint8_t PROBE_MAX = 4;          // the supported-PID answers (PIDs 00, 20, 40, 60)
 static ElmRecord probeRec[PROBE_MAX];
 static uint32_t  probeT[PROBE_MAX];
@@ -61,7 +59,6 @@ static void dropCard() {
   records -= pendingRecs;
   pendingRecs = 0;
   triggerReset(trigger);
-  triggerReset(obdTrigger);
   preRollClear(preroll);
   Serial.println("SD: card lost, will retry");
 }
@@ -219,7 +216,7 @@ static bool openTripFile(const GpsFix& fix) {
   return true;
 }
 
-// Opens the trip file and moves the state machine on (shared by the GPS and the OBD-speed start rules).
+// Opens the trip file and moves the state machine on.
 static void startTrip(const GpsFix& fix) {
   bool ok = openTripFile(fix);
   if (sdOnFileResult(health, ok, millis())) {
@@ -254,7 +251,6 @@ bool loggerInit() {
 }
 
 void loggerUpdate(const GpsFix& fix, GpsStatus st, uint32_t fixCount) {
-  lastFix = fix;
   // 1. Card not available: retry with backoff. NOTE: SD.begin() blocks while it waits for a card.
   if (health.state == SdState::UNMOUNTED && sdShouldRetry(health, millis())) {
     bool ok = timedMount();
@@ -341,13 +337,6 @@ void loggerLogElm(const ElmRecord& e, uint32_t tMs) {
   } else if (health.state == SdState::ARMED) {
     preRollPush(preroll, rec, n);            // keep the lead-in to the drive, like GPS records
   }
-}
-
-// Speed from the car (OBD PID 0D, km/h). Starts the trip when the car has been moving for a few readings, so a
-// drive is still recorded when the GPS has no fix yet. A reading that is not OK restarts the count.
-void loggerNoteObdSpeed(bool readingOk, float kmh) {
-  if (health.state != SdState::ARMED) { triggerReset(obdTrigger); return; }
-  if (triggerOnObdSpeed(obdTrigger, readingOk, kmh)) startTrip(lastFix);
 }
 
 // The car's answers to "which PIDs do you support". Kept in memory and written near the start of each trip file

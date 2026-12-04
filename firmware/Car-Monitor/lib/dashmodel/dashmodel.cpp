@@ -194,6 +194,33 @@ static void pageLocation(const DashInput& in, uint32_t now, DashPage& p) {
   }
 }
 
+static void pageFuel(const DashInput& in, uint32_t now, DashPage& p) {
+  p.title = "FUEL";
+  bool mafOk = sampleFresh(in.mafGps, now, DASH_OBD_MAX_AGE_MS);
+  float mph = 0;
+  bool speedOk = dashSpeedMph(in, now, mph);
+  float v;
+
+  DashField* f = add(p, "MPG NOW", "mpg");
+  if (mafOk && speedOk && fuelInstantMpg(mph, in.mafGps.v, v)) {
+    setDec(f, v, 1, Level::OK);
+  } else if (mafOk && speedOk && mph < 3.0f) {
+    setText(f, "IDLE", Level::INFO);                       // stopped: there is no miles-per-gallon, only a fuel rate
+  }
+
+  f = add(p, "TRIP AVG", "mpg");
+  if (fuelAverageMpg(in.fuel, v)) setDec(f, v, 1, Level::OK);
+
+  f = add(p, "FUEL USED", "gal");
+  if (in.trip.started && in.fuel.haveLast) setDec(f, (float)in.fuel.gallons, 2, Level::OK);
+
+  f = add(p, "FUEL RATE", "gal/h");
+  if (mafOk) setDec(f, fuelGalPerHour(in.mafGps.v), 2, Level::OK);
+
+  f = add(p, "AIRFLOW", "g/s");
+  if (mafOk) setDec(f, in.mafGps.v, 1, Level::OK);
+}
+
 static void pageSystem(const DashInput& in, uint32_t now, DashPage& p) {
   (void)now;
   p.title = "SYSTEM";
@@ -239,6 +266,7 @@ void dashBuild(const DashInput& in, uint32_t nowMs, uint8_t page, DashPage& out)
   switch (page) {
     case 0:  pageDrive(in, nowMs, out); break;
     case 1:  pageLocation(in, nowMs, out); break;
+    case 3:  pageFuel(in, nowMs, out); break;
     default: pageSystem(in, nowMs, out); break;
   }
 }

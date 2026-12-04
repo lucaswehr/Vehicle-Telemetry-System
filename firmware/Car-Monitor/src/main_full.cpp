@@ -50,6 +50,7 @@ static void updateDash(uint32_t now, GpsStatus gst) {
   dash.loadPct = s.loadPct;
   dash.coolantC = s.coolantC;
   dash.volts = s.volts;
+  dash.mafGps = s.mafGps;
   dash.elm = s.link;
 
   dash.gps = gst;
@@ -73,8 +74,10 @@ static void updateDash(uint32_t now, GpsStatus gst) {
   dash.sdFreeKnown = (dash.sd != SdState::UNMOUNTED);
   dash.sdFreeMb = loggerFreeMb();
 
-  float mph;
-  if (dashSpeedMph(dash, now, mph)) tripUpdate(dash.trip, mph, now);
+  float mph = 0;
+  bool speedOk = dashSpeedMph(dash, now, mph);
+  if (speedOk) tripUpdate(dash.trip, mph, now);
+  fuelUpdate(dash.fuel, dash.trip.started, sampleFresh(dash.mafGps, now, DASH_OBD_MAX_AGE_MS), dash.mafGps.v, speedOk, mph, now);
 
   // The nearest town, once a second (it scans the whole table, which takes a moment).
   static uint32_t lastCity = 0;
@@ -130,9 +133,7 @@ void loop() {
     ElmRecord e;
     e.pid = item.pid; e.status = item.status; e.nbytes = item.nbytes;
     memcpy(e.raw, item.raw, sizeof e.raw);
-    loggerLogElm(e, item.tMs);
-    if (item.pid == 0x0D)                              // speed in km/h: also lets a drive start without a GPS fix
-      loggerNoteObdSpeed(item.status == ELM_STATUS_OK && item.nbytes >= 1, item.nbytes ? (float)item.raw[0] : 0.0f);
+    loggerLogElm(e, item.tMs);                         // logged once a trip is open; it never decides when a trip starts
   }
 
   static bool probeHandedOver = false;                 // the car's supported-PID answers, once the probe is done

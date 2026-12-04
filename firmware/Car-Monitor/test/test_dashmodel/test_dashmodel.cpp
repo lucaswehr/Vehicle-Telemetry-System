@@ -17,6 +17,7 @@ static DashInput healthy() {
   sampleSet(in.loadPct, 45.0f, NOW);
   sampleSet(in.coolantC, 90.0f, NOW);            // 194 F
   sampleSet(in.volts, 14.1f, NOW);
+  sampleSet(in.mafGps, 20.0f, NOW);              // 20 g/s of air
   sampleSet(in.altM, 740.0f, NOW);
   sampleSet(in.lat, 46.7333f, NOW);
   sampleSet(in.lon, -117.1697f, NOW);
@@ -360,6 +361,54 @@ void test_gps_states_and_satellites() {
   expectField(build(in, 2), "SATELLITES", "--", Level::NONE);   // no module, no count
 }
 
+// ---- page 3: fuel ----
+void test_fuel_page_values() {
+  DashInput in = healthy();
+  in.trip.started = true;
+  in.fuel.haveLast = true; in.fuel.gallons = 0.5; in.fuel.miles = 15.0;      // 30 mpg so far
+  DashPage p = build(in, 3);
+  TEST_ASSERT_EQUAL_STRING("FUEL", p.title);
+  TEST_ASSERT_EQUAL(5, p.count);
+  expectField(p, "MPG NOW", "36.0", Level::OK);        // 62.1 mph at 20 g/s: 62.14 / 1.728 gal/h
+  expectField(p, "TRIP AVG", "30.0", Level::OK);
+  expectField(p, "FUEL USED", "0.50", Level::OK);
+  expectField(p, "FUEL RATE", "1.73", Level::OK);      // 20 g/s x 0.0864
+  expectField(p, "AIRFLOW", "20.0", Level::OK);
+}
+
+void test_fuel_page_without_airflow_shows_dashes() {
+  DashInput in = healthy();
+  in.mafGps = Sample();                                 // the car does not answer MAF
+  DashPage p = build(in, 3);
+  expectField(p, "MPG NOW", "--", Level::NONE);
+  expectField(p, "FUEL RATE", "--", Level::NONE);
+  expectField(p, "AIRFLOW", "--", Level::NONE);
+  expectField(p, "FUEL USED", "--", Level::NONE);       // trip not started
+  expectField(p, "TRIP AVG", "--", Level::NONE);
+}
+
+void test_fuel_page_stale_airflow_is_not_shown() {
+  DashInput in = healthy();
+  DashPage p = build(in, 3, NOW + 2001);                // MAF older than 2 s (the speed is stale too)
+  expectField(p, "AIRFLOW", "--", Level::NONE);
+  expectField(p, "MPG NOW", "--", Level::NONE);
+}
+
+void test_fuel_page_stopped_shows_idle_not_zero_mpg() {
+  DashInput in = healthy();
+  sampleSet(in.obdSpeedKmh, 0.0f, NOW);
+  sampleSet(in.mafGps, 3.0f, NOW);
+  DashPage p = build(in, 3);
+  expectField(p, "MPG NOW", "IDLE", Level::INFO);
+  expectField(p, "FUEL RATE", "0.26", Level::OK);
+}
+
+void test_fuel_page_mpg_is_capped() {
+  DashInput in = healthy();
+  sampleSet(in.mafGps, 0.5f, NOW);                      // coasting
+  expectField(build(in, 3), "MPG NOW", "99.9", Level::OK);
+}
+
 // ---- structure ----
 void test_unknown_page_number_falls_back_to_system() {
   DashPage p = build(healthy(), 9);
@@ -513,6 +562,11 @@ int main() {
   RUN_TEST(test_sd_free_formatting_and_levels);
   RUN_TEST(test_elm_states);
   RUN_TEST(test_gps_states_and_satellites);
+  RUN_TEST(test_fuel_page_values);
+  RUN_TEST(test_fuel_page_without_airflow_shows_dashes);
+  RUN_TEST(test_fuel_page_stale_airflow_is_not_shown);
+  RUN_TEST(test_fuel_page_stopped_shows_idle_not_zero_mpg);
+  RUN_TEST(test_fuel_page_mpg_is_capped);
   RUN_TEST(test_unknown_page_number_falls_back_to_system);
   RUN_TEST(test_text_always_terminated_and_fits);
   RUN_TEST(test_clock_advances_between_gps_updates);

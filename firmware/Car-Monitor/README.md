@@ -193,8 +193,9 @@ between GPS updates and shows `--:--` after 10 minutes without GPS time.
 - The 5 Hz GPS setting is sent once at boot and not verified. During bring-up it was seen to fail
   silently on a cold boot.
 - `SD.begin()` blocks for about a second while looking for a missing card, which stalls GPS reading.
-- A trip starts when the GPS has a fix and reports more than 5 mph, or when the car's own speed (OBD) has been
-  above 5 mph for five readings in a row, so a drive is recorded even before the GPS has a fix.
+- A trip starts only when the GPS has a fix and reports more than 5 mph for five records in a row. The OBD/ELM327
+  link never starts a trip; its readings are logged once a trip is open. A drive made before the GPS has a fix
+  is therefore not recorded until the fix arrives.
 - Nothing is logged below 5 mph, so a slow crawl or a stay in a parking lot is not recorded. Once a
   trip has started it keeps logging until power-off, including stops.
 - While waiting for movement nothing is written, so a card pulled while parked goes unnoticed until

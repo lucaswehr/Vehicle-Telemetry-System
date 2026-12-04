@@ -8,7 +8,7 @@
 
 // The latest readings, each with the time it arrived (millis). Copy it out with elmGetSnapshot().
 struct ElmSnapshot {
-  Sample  rpm, speedKmh, throttlePct, loadPct, coolantC, volts;
+  Sample  rpm, speedKmh, throttlePct, loadPct, coolantC, volts, mafGps;
   ElmLink link = ElmLink::OFF;
 };
 

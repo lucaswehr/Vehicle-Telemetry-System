@@ -151,6 +151,7 @@ static void storeValue(uint8_t pid, float v, uint32_t now) {
     case PID_SPEED_KMH:         setSample(&ElmSnapshot::speedKmh, v, now); break;
     case PID_THROTTLE_PCT:      setSample(&ElmSnapshot::throttlePct, v, now); break;
     case PID_ENGINE_LOAD_PCT:   setSample(&ElmSnapshot::loadPct, v, now); break;
+    case PID_MAF_GPS:           setSample(&ElmSnapshot::mafGps, v, now); break;
     case PID_COOLANT_C:         setSample(&ElmSnapshot::coolantC, v, now); break;
     case POLL_PID_VOLTAGE:      setSample(&ElmSnapshot::volts, v, now); break;
     default: break;             // other PIDs are only logged

@@ -16,10 +16,6 @@ void loggerUpdate(const GpsFix& fix, GpsStatus st, uint32_t fixCount);
 // One OBD reading from the ELM327 task (call from the main loop only). Written like a GPS record.
 void loggerLogElm(const ElmRecord& e, uint32_t tMs);
 
-// Speed from the car (OBD PID 0D, km/h), one call per reading from the main loop. Starts a trip when the car has
-// been moving for a few readings in a row, even with no GPS fix. readingOk is false for NO DATA / error answers.
-void loggerNoteObdSpeed(bool readingOk, float kmh);
-
 // The car's answers to the supported-PID questions (n <= 4). Written near the start of every trip file.
 void loggerSetProbe(const ElmRecord* recs, const uint32_t* tMs, uint8_t n);
 

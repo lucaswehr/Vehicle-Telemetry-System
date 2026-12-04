@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include "gps_status.h"
 #include "sdstate.h"
+#include "fuelcalc.h"
 
 // Pure logic that turns the latest readings into the text and alert colors for each dashboard page.
 // No screen code and no Arduino calls, so it is unit-tested on the PC. The screen code only draws
@@ -81,7 +82,7 @@ bool dashClockNow(const DashClock& c, uint32_t nowMs, uint8_t& hour, uint8_t& mi
 
 // ---------- everything the pages need ----------
 struct DashInput {
-  Sample obdSpeedKmh, gpsSpeedMph, rpm, throttlePct, loadPct, coolantC, volts;
+  Sample obdSpeedKmh, gpsSpeedMph, rpm, throttlePct, loadPct, coolantC, volts, mafGps;
   Sample altM, lat, lon, headingDeg;
   GpsStatus gps = GpsStatus::LINK_LOST;
   uint8_t   sats = 0;
@@ -93,11 +94,12 @@ struct DashInput {
   char      city[24] = {0};
   char      cityState[3] = {0};     // two-letter state, shown small beside the city
   TripStats trip;
+  FuelStats fuel;           // fuel used and distance over the same stretch (see lib/fuelcalc)
   DashClock clock;
 };
 
 // ---------- the pages ----------
-constexpr uint8_t DASH_PAGES      = 3;      // 0 = DRIVE, 1 = LOCATION, 2 = SYSTEM
+constexpr uint8_t DASH_PAGES      = 4;      // 0 = DRIVE, 1 = LOCATION, 2 = SYSTEM, 3 = FUEL
 constexpr uint8_t DASH_MAX_FIELDS = 8;
 
 struct DashField {

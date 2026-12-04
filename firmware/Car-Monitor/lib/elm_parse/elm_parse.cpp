@@ -15,6 +15,8 @@ uint8_t elmPidDataBytes(uint8_t pid) {
     case PID_TIMING_ADV_DEG:
     case PID_INTAKE_C:
     case PID_THROTTLE_PCT:        return 1;
+    case 0x00: case 0x20: case 0x40: case 0x60:
+                                  return 4;   // "which PIDs do you support" answers: a 32-bit list, kept as raw bytes
     default:                      return 0;
   }
 }

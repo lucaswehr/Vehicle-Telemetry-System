@@ -343,6 +343,23 @@ void test_voltage_failures() {
   TEST_ASSERT_TRUE(strcmp(ELM_CMD_VOLTAGE, "ATRV") == 0);
 }
 
+void test_supported_pid_blocks_decode_as_raw_bytes() {
+  // The logger's probe reads these through elmParseMode01Raw, the same path as every sensor. It used to reject them
+  // as "unsupported", so the car's answer was never recorded.
+  uint8_t raw[4] = {0, 0, 0, 0}; uint8_t n = 0;
+  TEST_ASSERT_TRUE(elmParseMode01Raw("41 00 98 18 80 11\r\r>", 0x00, raw, n) == ElmStatus::OK);
+  TEST_ASSERT_EQUAL_UINT8(4, n);
+  TEST_ASSERT_EQUAL_UINT8(0x98, raw[0]);
+  TEST_ASSERT_EQUAL_UINT8(0x11, raw[3]);
+  TEST_ASSERT_TRUE(elmParseMode01Raw("0100\r41 00 98 18 80 11\r\r>", 0x00, raw, n) == ElmStatus::OK);      // echo on
+  TEST_ASSERT_TRUE(elmParseMode01Raw("41 20 A0 01 00 01\r\r>", 0x20, raw, n) == ElmStatus::OK);
+  TEST_ASSERT_TRUE(elmParseMode01Raw("41 60 00 00 00 00\r\r>", 0x60, raw, n) == ElmStatus::OK);
+  TEST_ASSERT_TRUE(elmParseMode01Raw("NO DATA\r\r>", 0x00, raw, n) == ElmStatus::NO_DATA);
+  TEST_ASSERT_TRUE(elmParseMode01Raw("41 00 98 18\r\r>", 0x00, raw, n) == ElmStatus::BAD_FORMAT);         // truncated
+  TEST_ASSERT_TRUE(elmParseMode01Raw("41 20 A0 01 00 01\r\r>", 0x00, raw, n) == ElmStatus::WRONG_PID);     // answer for another block
+  TEST_ASSERT_TRUE(elmParseMode01Raw("41 80 00 00 00 00\r\r>", 0x80, raw, n) == ElmStatus::UNSUPPORTED_PID);   // beyond what the probe asks
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_rpm);
@@ -375,6 +392,7 @@ int main() {
   RUN_TEST(test_init_wrong_reply_for_step);
   RUN_TEST(test_engine_load_and_map_and_timing);
   RUN_TEST(test_fuel_trims_are_signed);
+  RUN_TEST(test_supported_pid_blocks_decode_as_raw_bytes);
   RUN_TEST(test_maf_and_ecu_voltage_two_bytes);
   RUN_TEST(test_request_text);
   RUN_TEST(test_request_with_response_count);

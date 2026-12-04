@@ -34,9 +34,9 @@ constexpr uint8_t POLL_LOG_NO_DATA = 1;
 constexpr uint8_t POLL_LOG_ERROR   = 2;
 constexpr uint8_t POLL_PID_VOLTAGE = 0xF0;   // same as ELM_PID_ADAPTER_VOLTAGE
 
-constexpr uint8_t  POLL_FAST_COUNT = 4;
+constexpr uint8_t  POLL_FAST_COUNT = 5;
 constexpr uint8_t  POLL_SLOW_COUNT = 4;
-extern const uint8_t POLL_FAST_PIDS[POLL_FAST_COUNT];   // RPM, speed, throttle, engine load
+extern const uint8_t POLL_FAST_PIDS[POLL_FAST_COUNT];   // RPM, speed, throttle, engine load, MAF airflow (for fuel use)
 extern const uint8_t POLL_SLOW_PIDS[POLL_SLOW_COUNT];   // coolant, intake air, short trim, long trim
 
 constexpr uint32_t POLL_VOLTAGE_EVERY_MS         = 10000;   // key on
@@ -47,7 +47,7 @@ constexpr uint8_t  POLL_LINK_FAIL_LIMIT          = 6;       // unusable replies 
 constexpr uint32_t POLL_BACKOFF_START_MS         = 1000;
 constexpr uint32_t POLL_BACKOFF_MAX_MS           = 30000;
 
-constexpr uint8_t  POLL_TRACKED = 9;   // PIDs whose last logged status is remembered (8 PIDs + voltage)
+constexpr uint8_t  POLL_TRACKED = 10;  // PIDs whose last logged status is remembered (9 PIDs + voltage)
 
 struct ElmPoll {
   PollMode    mode = PollMode::NORMAL;
@@ -56,7 +56,7 @@ struct ElmPoll {
   uint32_t    nextReqMs = 0;
   bool        awaiting = false;        // a request is out and its result has not been reported
   PollRequest cur = {PollKind::NONE, 0};
-  uint8_t     slot = 0;                // 0..3 fast PIDs, 4 = the slow PID
+  uint8_t     slot = 0;                // 0..4 fast PIDs, 5 = the slow PID
   uint8_t     slowIdx = 0;
   bool        voltageEver = false;
   uint32_t    lastVoltageMs = 0;

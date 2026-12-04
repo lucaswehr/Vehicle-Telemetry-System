@@ -96,10 +96,10 @@ static void drawDate(const DashInput& in, uint32_t now) {
   if (strcmp(d, shownDate) == 0) return;
   strncpy(shownDate, d, sizeof shownDate);
   shownDate[sizeof shownDate - 1] = '\0';
-  tft.fillRect(130, 4, 118, HEADER_H - 9, C_BG);
+  tft.fillRect(130, 4, 94, HEADER_H - 9, C_BG);                // stops short of the four page dots
   tft.setTextColor(known ? C_TEXT : C_NONE, C_BG);
   tft.setTextDatum(MC_DATUM);
-  tft.drawString(d, 189, HEADER_H / 2, 4);
+  tft.drawString(d, 177, HEADER_H / 2, 4);
 }
 
 // The strip along the bottom: logging, OBD link, GPS, clock. Same on every page; redrawn only when it changes.

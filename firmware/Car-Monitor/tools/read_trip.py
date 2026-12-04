@@ -171,12 +171,17 @@ def parse(data: bytes):
                 stats["seq_missing"] += seq - expect_seq
         expect_seq = seq + 1
 
-        gap_ms = tms - last_t if last_t is not None else 0
-        if last_t is not None and gap_ms > 1000:
+        # The boot record and the supported-PID answers are written when the file is opened, but stamped with the time
+        # they happened (the answers can be minutes older than the trip). They are not part of the live timeline, so
+        # they must not create a stall or move the start of the run.
+        at_open = rtype == REC_BOOT or (rtype == REC_ELM and length == ELM_LEN and payload[0] in SUPPORT_PIDS)
+        gap_ms = tms - last_t if (last_t is not None and not at_open) else 0
+        if gap_ms > 1000:
             stats["time_gaps"] += 1
             stats["time_gap_ms"] += gap_ms
             stats["gaps"].append([last_t, gap_ms, len(recs) - 1])     # filled in below once the next record is built
-        last_t = tms
+        if not at_open:
+            last_t = tms
 
         rec = dict(type=rtype, seq=seq, tms=tms)
         if rtype == REC_GPS and length == GPS_LEN:
@@ -197,7 +202,7 @@ def parse(data: bytes):
             rec.update(health=dict(zip(HEALTH_KEYS, struct.unpack(HEALTH_FMT, payload))))
         else:
             stats["unknown_types"] += 1
-        if gap_ms > 1000 and last_t is not None:
+        if gap_ms > 1000:
             stats["gaps"][-1].append(len(recs))                         # index of the record after the gap
         recs.append(rec)
         stats["records"] += 1
@@ -211,7 +216,8 @@ def fmt_utc(ms):
 
 
 def summarize_obd(obd):
-    span = (obd[-1]["tms"] - obd[0]["tms"]) / 1000.0
+    live = [r for r in obd if r["pid"] not in SUPPORT_PIDS]      # the supported-PID answers are older than the trip
+    span = (live[-1]["tms"] - live[0]["tms"]) / 1000.0 if live else 0.0
     ok = sum(1 for r in obd if r["obd_status"] == ELM_OK)
     nd = sum(1 for r in obd if r["obd_status"] == ELM_NO_DATA)
     er = sum(1 for r in obd if r["obd_status"] == ELM_ERROR)

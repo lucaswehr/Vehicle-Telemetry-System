@@ -35,11 +35,11 @@ void test_first_request_is_voltage() {
 
 void test_fast_group_then_one_slow_pid() {
   ElmPoll p = fresh(); takeVoltage(p, 0);
-  const uint8_t expect[] = {0x0C, 0x0D, 0x11, 0x04, 0x05,    // cycle 1: fast x4, slow coolant
-                            0x0C, 0x0D, 0x11, 0x04, 0x0F,    // cycle 2: intake air
-                            0x0C, 0x0D, 0x11, 0x04, 0x06,    // cycle 3: short trim
-                            0x0C, 0x0D, 0x11, 0x04, 0x07,    // cycle 4: long trim
-                            0x0C, 0x0D, 0x11, 0x04, 0x05};   // wraps back to coolant
+  const uint8_t expect[] = {0x0C, 0x0D, 0x11, 0x04, 0x10, 0x05,    // cycle 1: fast x5 (the 5th is MAF), slow coolant
+                            0x0C, 0x0D, 0x11, 0x04, 0x10, 0x0F,    // cycle 2: intake air
+                            0x0C, 0x0D, 0x11, 0x04, 0x10, 0x06,    // cycle 3: short trim
+                            0x0C, 0x0D, 0x11, 0x04, 0x10, 0x07,    // cycle 4: long trim
+                            0x0C, 0x0D, 0x11, 0x04, 0x10, 0x05};   // wraps back to coolant
   for (size_t i = 0; i < sizeof expect; i++) {
     PollRequest r = step(p, ElmStatus::OK, 100 + i);
     TEST_ASSERT_EQUAL((int)PollKind::PID, (int)r.kind);
@@ -99,15 +99,30 @@ void test_no_data_logged_once_per_pid() {
   TEST_ASSERT_TRUE(l.log);
   ask(p, 3); answer(p, ElmStatus::NO_DATA, 3);                    // throttle
   ask(p, 4); answer(p, ElmStatus::NO_DATA, 4);                    // load
-  ask(p, 5); answer(p, ElmStatus::OK, 5);                         // slow PID ok: run reset
-  ask(p, 6);  l = answer(p, ElmStatus::NO_DATA, 6);               // RPM again, still NO DATA
+  ask(p, 5); answer(p, ElmStatus::OK, 5);                         // MAF answers: keeps the NO DATA run under the key-off limit
+  ask(p, 6); answer(p, ElmStatus::OK, 6);                         // slow PID ok: run reset
+  ask(p, 7);  l = answer(p, ElmStatus::NO_DATA, 7);               // RPM again, still NO DATA
   TEST_ASSERT_FALSE(l.log);                                       // repeat: not logged
+}
+
+void test_unsupported_maf_never_triggers_key_off() {
+  // A car with no MAF answers NO DATA to it every cycle, but its other PIDs answer, so the key stays "on".
+  ElmPoll p = fresh(); takeVoltage(p, 0);
+  uint32_t now = 1;
+  for (int cycle = 0; cycle < 20; cycle++) {
+    for (int i = 0; i < 6; i++) {
+      PollRequest r = ask(p, now);
+      answer(p, r.pid == PID_MAF_GPS ? ElmStatus::NO_DATA : ElmStatus::OK, now);
+      now++;
+    }
+  }
+  TEST_ASSERT_EQUAL((int)PollMode::NORMAL, (int)pollMode(p));
 }
 
 void test_ok_after_no_data_is_logged() {
   ElmPoll p = fresh(); takeVoltage(p, 0);
   ask(p, 1); answer(p, ElmStatus::NO_DATA, 1);
-  for (int i = 0; i < 4; i++) step(p, ElmStatus::OK, 2 + i);      // finish the cycle
+  for (int i = 0; i < 5; i++) step(p, ElmStatus::OK, 2 + i);      // finish the cycle
   ask(p, 10); PollLog l = answer(p, ElmStatus::OK, 10);
   TEST_ASSERT_TRUE(l.log);
   TEST_ASSERT_EQUAL_UINT8(POLL_LOG_OK, l.status);
@@ -118,7 +133,7 @@ void test_error_then_no_data_both_logged() {
   ask(p, 1); PollLog l = answer(p, ElmStatus::BUS_ERROR, 1);      // RPM
   TEST_ASSERT_TRUE(l.log);
   TEST_ASSERT_EQUAL_UINT8(POLL_LOG_ERROR, l.status);
-  for (int i = 0; i < 4; i++) step(p, ElmStatus::OK, 2 + i);
+  for (int i = 0; i < 5; i++) step(p, ElmStatus::OK, 2 + i);
   ask(p, 10); l = answer(p, ElmStatus::NO_DATA, 10);              // RPM again, different failure
   TEST_ASSERT_TRUE(l.log);
   TEST_ASSERT_EQUAL_UINT8(POLL_LOG_NO_DATA, l.status);
@@ -379,6 +394,7 @@ int main() {
   RUN_TEST(test_voltage_does_not_skip_the_fast_group);
   RUN_TEST(test_ok_readings_always_logged);
   RUN_TEST(test_no_data_logged_once_per_pid);
+  RUN_TEST(test_unsupported_maf_never_triggers_key_off);
   RUN_TEST(test_ok_after_no_data_is_logged);
   RUN_TEST(test_error_then_no_data_both_logged);
   RUN_TEST(test_different_failure_kinds_map_to_error);
