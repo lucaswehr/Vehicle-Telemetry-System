@@ -25,6 +25,7 @@ void     elmStart();                          // creates the task; call once fro
 void     elmGetSnapshot(ElmSnapshot& out);    // thread-safe copy
 bool     elmPopLog(ElmLogItem& out);          // next reading for the log; false when none are waiting
 uint32_t elmQueueDrops();
+uint32_t elmStackFreeBytes();                 // least free stack the OBD task has had, in bytes (0 if not started)
 
 // The car's answers to "which PIDs do you support" (PIDs 00/20/40/60), kept from the first successful probe.
 // Count is 0 until the probe has finished; then get(i) fills `out` for i < count.

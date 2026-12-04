@@ -12,6 +12,9 @@ static GpsTiming timing;
 static uint32_t fixCounter = 0;
 uint32_t gpsFixCount() { return fixCounter; }
 
+static uint32_t rxPeak = 0;
+uint32_t gpsRxPeakTake() { uint32_t p = rxPeak; rxPeak = 0; return p; }
+
 static void sendUbx(uint8_t cls, uint8_t id, const uint8_t* payload, uint16_t n) {
   uint8_t buf[32];
   size_t len = ubxEncode(cls, id, payload, n, buf);
@@ -35,7 +38,7 @@ static void gpsConfigure() {
 uint32_t gpsSentenceCount() { return sentenceCount; }
 
 void gpsInit() {
-  Serial2.setRxBufferSize(1024);
+  Serial2.setRxBufferSize(GPS_RX_BUFFER_BYTES);
   Serial2.begin(9600, SERIAL_8N1, 16, 17);
   delay(500);                      // let the module finish booting
   gpsConfigure();
@@ -47,6 +50,8 @@ GpsStatus gpsGetStatus() {
 
 bool gpsPoll(GpsFix& fix) {
   bool updated = false;
+  int waiting = Serial2.available();         // how full the buffer is right now (a stall shows up as a big number)
+  if (waiting > 0 && (uint32_t)waiting > rxPeak) rxPeak = (uint32_t)waiting;
   while (Serial2.available()) {
     char c = Serial2.read();
     // removed: timing.lastByteMs = millis(); timing.anyByte = true;

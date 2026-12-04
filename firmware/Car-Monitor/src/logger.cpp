@@ -358,6 +358,13 @@ void loggerLogHealth(const HealthRecord& h, uint32_t tMs) {
   if (n) appendLive(rec, n);
 }
 
+void loggerLogPerf(const PerfRecord& p, uint32_t tMs) {
+  if (health.state != SdState::LOGGING) return;
+  uint8_t rec[LOG_MAX_RECORD];
+  size_t n = encodePerf(p, seq++, tMs, rec, sizeof rec);
+  if (n) appendLive(rec, n);
+}
+
 SdState  loggerState()         { return health.state; }
 uint32_t loggerRecords()       { return records; }
 uint32_t loggerDropped()       { return dropped; }

@@ -110,6 +110,28 @@ bool decodeHealth(const Record& rec, HealthRecord& h) {
   return true;
 }
 
+size_t encodePerf(const PerfRecord& p, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap) {
+  uint8_t b[PERF_PAYLOAD_BYTES];
+  put32(b + 0,  p.maxGpsUs);
+  put32(b + 4,  p.maxLoggerUs);
+  put32(b + 8,  p.maxDashUs);
+  put32(b + 12, p.gpsRxPeak);
+  put32(b + 16, p.loopStackFree);
+  put32(b + 20, p.elmStackFree);
+  return encodeRecord(REC_PERF, seq, tMs, b, PERF_PAYLOAD_BYTES, out, cap);
+}
+
+bool decodePerf(const Record& rec, PerfRecord& p) {
+  if (rec.type != REC_PERF || rec.len != PERF_PAYLOAD_BYTES) return false;
+  p.maxGpsUs      = get32(rec.payload + 0);
+  p.maxLoggerUs   = get32(rec.payload + 4);
+  p.maxDashUs     = get32(rec.payload + 8);
+  p.gpsRxPeak     = get32(rec.payload + 12);
+  p.loopStackFree = get32(rec.payload + 16);
+  p.elmStackFree  = get32(rec.payload + 20);
+  return true;
+}
+
 const char* bootReasonName(uint8_t reason) {
   switch (reason) {
     case BOOT_POWERON:   return "power-on";

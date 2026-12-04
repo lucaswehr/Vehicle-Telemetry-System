@@ -221,6 +221,22 @@ static void pageFuel(const DashInput& in, uint32_t now, DashPage& p) {
   if (mafOk) setDec(f, in.mafGps.v, 1, Level::OK);
 }
 
+const char* dashBootText(uint8_t reason, Level& level) {
+  switch (reason) {
+    case BOOT_POWERON:   level = Level::OK;   return "POWER-ON";
+    case BOOT_EXTERNAL:  level = Level::INFO; return "RESET BUTTON";
+    case BOOT_SOFTWARE:  level = Level::INFO; return "SOFTWARE";
+    case BOOT_PANIC:     level = Level::BAD;  return "CRASH";
+    case BOOT_INT_WDT:   level = Level::BAD;  return "INT WATCHDOG";
+    case BOOT_TASK_WDT:  level = Level::BAD;  return "TASK WATCHDOG";
+    case BOOT_WDT:       level = Level::BAD;  return "WATCHDOG";
+    case BOOT_DEEPSLEEP: level = Level::INFO; return "DEEP SLEEP";
+    case BOOT_BROWNOUT:  level = Level::BAD;  return "BROWNOUT";
+    case BOOT_SDIO:      level = Level::INFO; return "SDIO RESET";
+    default:             level = Level::INFO; return "UNKNOWN";
+  }
+}
+
 static void pageSystem(const DashInput& in, uint32_t now, DashPage& p) {
   (void)now;
   p.title = "SYSTEM";
@@ -258,6 +274,13 @@ static void pageSystem(const DashInput& in, uint32_t now, DashPage& p) {
 
   f = add(p, "SATELLITES", "");
   if (in.gps != GpsStatus::LINK_LOST) setInt(f, in.sats, levelSats(in.sats));
+
+  f = add(p, "LAST BOOT", "");                              // why the board last restarted
+  if (in.bootKnown) {
+    Level lv;
+    const char* t = dashBootText(in.bootReason, lv);
+    setText(f, t, lv);
+  }
 }
 
 void dashBuild(const DashInput& in, uint32_t nowMs, uint8_t page, DashPage& out) {

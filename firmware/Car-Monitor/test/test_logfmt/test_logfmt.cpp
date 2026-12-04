@@ -289,6 +289,33 @@ static void test_health_decode_rejects_wrong_type_or_length() {
   TEST_ASSERT_FALSE(decodeHealth(rec, d));
 }
 
+static void test_perf_record_round_trip() {
+  uint8_t out[LOG_MAX_RECORD];
+  PerfRecord p = {1200u, 57000u, 800u, 312u, 2840u, 3912u};
+  size_t n = encodePerf(p, 11, 6000, out, sizeof out);
+  TEST_ASSERT_EQUAL(LOG_HEADER_BYTES + PERF_PAYLOAD_BYTES + LOG_CRC_BYTES, n);
+  Record rec; size_t used;
+  TEST_ASSERT_EQUAL((int)DecodeResult::OK, (int)decodeRecord(out, n, rec, used));
+  TEST_ASSERT_EQUAL(REC_PERF, rec.type);
+  PerfRecord d = {};
+  TEST_ASSERT_TRUE(decodePerf(rec, d));
+  TEST_ASSERT_EQUAL_UINT32(1200u, d.maxGpsUs);
+  TEST_ASSERT_EQUAL_UINT32(57000u, d.maxLoggerUs);
+  TEST_ASSERT_EQUAL_UINT32(800u, d.maxDashUs);
+  TEST_ASSERT_EQUAL_UINT32(312u, d.gpsRxPeak);
+  TEST_ASSERT_EQUAL_UINT32(2840u, d.loopStackFree);
+  TEST_ASSERT_EQUAL_UINT32(3912u, d.elmStackFree);
+}
+
+static void test_perf_decode_rejects_wrong_type_or_length() {
+  Record rec = {};
+  PerfRecord d;
+  rec.type = REC_HEALTH; rec.len = PERF_PAYLOAD_BYTES;     // a health record is not a perf record
+  TEST_ASSERT_FALSE(decodePerf(rec, d));
+  rec.type = REC_PERF; rec.len = PERF_PAYLOAD_BYTES + 1;
+  TEST_ASSERT_FALSE(decodePerf(rec, d));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_crc_known_vector);
@@ -315,5 +342,7 @@ int main() {
   RUN_TEST(test_boot_reason_names);
   RUN_TEST(test_health_record_round_trip);
   RUN_TEST(test_health_decode_rejects_wrong_type_or_length);
+  RUN_TEST(test_perf_record_round_trip);
+  RUN_TEST(test_perf_decode_rejects_wrong_type_or_length);
   return UNITY_END();
 }

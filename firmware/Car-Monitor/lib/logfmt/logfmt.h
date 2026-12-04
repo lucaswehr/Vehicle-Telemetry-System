@@ -13,6 +13,7 @@ constexpr size_t  GPS_PAYLOAD_BYTES     = 20;
 constexpr size_t  ELM_PAYLOAD_BYTES     = 7;
 constexpr size_t  BOOT_PAYLOAD_BYTES    = 1;
 constexpr size_t  HEALTH_PAYLOAD_BYTES  = 24;
+constexpr size_t  PERF_PAYLOAD_BYTES    = 24;
 constexpr uint8_t ELM_RAW_MAX           = 4;      // longest mode 01 answer we store (4 data bytes)
 
 // Status of one OBD reading. Anything but OK carries no data, so NO DATA can never look like 0.
@@ -23,7 +24,7 @@ constexpr uint8_t ELM_STATUS_ERROR      = 2;      // adapter/bus error, bad repl
 // Pseudo-PID for the adapter's own battery voltage (ATRV): millivolts, big-endian, in raw[0..1].
 constexpr uint8_t ELM_PID_ADAPTER_VOLTAGE = 0xF0;
 
-enum RecordType : uint8_t { REC_GPS = 1, REC_IMU = 2, REC_ELM = 3, REC_BOOT = 4, REC_HEALTH = 5 };
+enum RecordType : uint8_t { REC_GPS = 1, REC_IMU = 2, REC_ELM = 3, REC_BOOT = 4, REC_HEALTH = 5, REC_PERF = 6 };
 
 // Why the board last restarted. The numbers are the ESP32's own esp_reset_reason_t values, stored as they come.
 constexpr uint8_t BOOT_UNKNOWN   = 0;
@@ -72,6 +73,19 @@ struct HealthRecord {
   uint32_t freeHeap;        // free RAM in bytes
 };
 
+// Once a second next to the health record: where the main loop spends its time, and how close buffers and stacks
+// come to their limits. Kept as its own record type so older trip files and tools keep working unchanged.
+// Times are the slowest of the last second, in microseconds. gpsRxPeak is out of the GPS serial buffer size:
+// close to full means GPS text was about to be lost. Stack numbers are the least free bytes seen since boot.
+struct PerfRecord {
+  uint32_t maxGpsUs;        // slowest GPS read + parse
+  uint32_t maxLoggerUs;     // slowest logger update (includes an SD flush when one falls due)
+  uint32_t maxDashUs;       // slowest dashboard data update
+  uint32_t gpsRxPeak;       // most bytes waiting in the GPS serial buffer
+  uint32_t loopStackFree;   // least free stack of the main loop task, bytes
+  uint32_t elmStackFree;    // least free stack of the OBD task, bytes
+};
+
 struct Record {
   uint8_t  type;
   uint32_t seq;
@@ -112,7 +126,9 @@ size_t encodeBoot(const BootRecord& b, uint32_t seq, uint32_t tMs, uint8_t* out,
 bool decodeBoot(const Record& rec, BootRecord& b);   // false for the wrong type or length
 
 size_t encodeHealth(const HealthRecord& h, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap);
-bool decodeHealth(const Record& rec, HealthRecord& h);   // false for the wrong type or length
+bool decodeHealth(const Record& rec, HealthRecord& h);
+size_t encodePerf(const PerfRecord& p, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap);
+bool decodePerf(const Record& rec, PerfRecord& p);   // false for the wrong type or length   // false for the wrong type or length
 
 // False for the wrong type or length, status > 2, nbytes > 4, or status != OK with nbytes != 0.
 bool decodeElm(const Record& rec, ElmRecord& e);

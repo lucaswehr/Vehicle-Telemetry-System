@@ -289,8 +289,13 @@ static void elmTask(void*) {
   }
 }
 
+static TaskHandle_t elmTaskHandle = nullptr;
+uint32_t elmStackFreeBytes() {
+  return elmTaskHandle ? (uint32_t)uxTaskGetStackHighWaterMark(elmTaskHandle) : 0;   // ESP32 reports bytes
+}
+
 void elmStart() {
   if (logQueue) return;
   logQueue = xQueueCreate(64, sizeof(ElmLogItem));
-  xTaskCreatePinnedToCore(elmTask, "elm", 8192, nullptr, 1, nullptr, 0);   // core 0, next to the Bluetooth stack
+  xTaskCreatePinnedToCore(elmTask, "elm", 8192, nullptr, 1, &elmTaskHandle, 0);   // core 0, next to the Bluetooth stack
 }

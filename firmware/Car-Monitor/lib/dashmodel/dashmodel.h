@@ -4,6 +4,7 @@
 #include "gps_status.h"
 #include "sdstate.h"
 #include "fuelcalc.h"
+#include "logfmt.h"          // BOOT_* reset-reason numbers
 
 // Pure logic that turns the latest readings into the text and alert colors for each dashboard page.
 // No screen code and no Arduino calls, so it is unit-tested on the PC. The screen code only draws
@@ -96,6 +97,8 @@ struct DashInput {
   TripStats trip;
   FuelStats fuel;           // fuel used and distance over the same stretch (see lib/fuelcalc)
   DashClock clock;
+  bool      bootKnown = false;      // set once at start-up from the chip's reset reason
+  uint8_t   bootReason = 0;         // BOOT_* (see logfmt.h)
 };
 
 // ---------- the pages ----------
@@ -135,6 +138,9 @@ struct DashFooter {
 void dashFooter(const DashInput& in, uint32_t nowMs, DashFooter& out);
 
 // ---------- helpers (public so they can be tested directly) ----------
+// Short screen text for why the board last restarted ("POWER-ON", "TASK WATCHDOG", ...). A crash, a watchdog
+// or a brownout is Level::BAD so it stands out; a normal power-up is OK; anything else is INFO.
+const char* dashBootText(uint8_t reason, Level& level);
 bool  dashSpeedMph(const DashInput& in, uint32_t nowMs, float& mph);       // OBD first, then GPS
 bool  dashEngineRunning(const DashInput& in, uint32_t nowMs);
 Level levelCoolantF(float f);

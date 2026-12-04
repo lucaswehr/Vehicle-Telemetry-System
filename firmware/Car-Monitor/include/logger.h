@@ -22,6 +22,9 @@ void loggerSetProbe(const ElmRecord* recs, const uint32_t* tMs, uint8_t n);
 // Once-a-second health record (worst timings and counters). Does nothing unless a file is open.
 void loggerLogHealth(const HealthRecord& h, uint32_t tMs);
 
+// Once-a-second timing and headroom record (see PerfRecord). Does nothing unless a file is open.
+void loggerLogPerf(const PerfRecord& p, uint32_t tMs);
+
 SdState  loggerState();
 uint32_t loggerRecords();                // records written into the log (or buffered for it)
 uint32_t loggerDropped();                // records lost because the card was unavailable or a write failed

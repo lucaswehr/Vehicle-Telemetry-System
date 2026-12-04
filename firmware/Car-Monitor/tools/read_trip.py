@@ -10,6 +10,8 @@ Format (little-endian):
   boot payload: reason(u8), an ESP32 esp_reset_reason() value        (1 byte, type 4)
   health payload: maxLoopUs, maxFlushUs, maxDisplayUs, dropped, queueDrops, freeHeap (6 x u32, 24 bytes, type 5;
                   written once a second: worst timings of that second and counters since boot)
+  perf payload: maxGpsUs, maxLoggerUs, maxDashUs, gpsRxPeak, loopStackFree, elmStackFree (6 x u32, 24 bytes, type 6;
+                written once a second: where the loop spends its time, GPS buffer peak, least free stack bytes)
   CRC         : CRC-16/CCITT-FALSE over magic..payload
 GPS status byte: 0 = LINK_LOST, 1 = NO_FIX, 2 = OK (trustworthy position)
 OBD status byte: 0 = OK, 1 = NO_DATA, 2 = ERROR. Only OK records carry data; the raw bytes are
@@ -27,9 +29,14 @@ REC_GPS = 1
 REC_ELM = 3
 REC_BOOT = 4
 REC_HEALTH = 5
+REC_PERF = 6
+GPS_RX_BUFFER = 1024    # size of the firmware's GPS serial buffer (gps.h), to judge gps_rx_peak against
 HEALTH_FMT = "<6I"
 HEALTH_LEN = struct.calcsize(HEALTH_FMT)  # 24
 HEALTH_KEYS = ("loop_us", "flush_us", "display_us", "dropped", "queue_drops", "free_heap")
+PERF_FMT = "<6I"
+PERF_LEN = struct.calcsize(PERF_FMT)  # 24
+PERF_KEYS = ("gps_us", "logger_us", "dash_us", "gps_rx_peak", "loop_stack_free", "elm_stack_free")
 MIN_MOVING_MPH = 5.0  # below this, GPS speed/position noise dominates
 GPS_FMT = "<iiHhHBBI"
 GPS_LEN = struct.calcsize(GPS_FMT)  # 20
@@ -90,6 +97,8 @@ def rec_desc(r):
         return "boot"
     if "health" in r:
         return "health"
+    if "perf" in r:
+        return "perf"
     return f"type {r['type']}"
 
 
@@ -200,6 +209,8 @@ def parse(data: bytes):
             rec.update(boot_reason=payload[0])
         elif rtype == REC_HEALTH and length == HEALTH_LEN:
             rec.update(health=dict(zip(HEALTH_KEYS, struct.unpack(HEALTH_FMT, payload))))
+        elif rtype == REC_PERF and length == PERF_LEN:
+            rec.update(perf=dict(zip(PERF_KEYS, struct.unpack(PERF_FMT, payload))))
         else:
             stats["unknown_types"] += 1
         if gap_ms > 1000:
@@ -269,11 +280,24 @@ def summarize_health(health):
           f"free RAM: {min(r['health']['free_heap'] for r in health) / 1024:.0f} KB at the lowest")
 
 
+def summarize_perf(perf):
+    print(f"  loop breakdown:      {len(perf)} perf records (worst value in any one second)")
+    for key, label in (("gps_us", "GPS read + parse"), ("logger_us", "logger update"), ("dash_us", "dashboard update")):
+        print(f"    {label:<24} max {max(r['perf'][key] for r in perf) / 1000:8.1f} ms")
+    rx = max(r["perf"]["gps_rx_peak"] for r in perf)
+    print(f"    GPS buffer peak          {rx} of {GPS_RX_BUFFER} bytes ({100 * rx / GPS_RX_BUFFER:.0f}% full)")
+    stacks = [r["perf"] for r in perf if r["perf"]["elm_stack_free"] or r["perf"]["loop_stack_free"]]
+    if stacks:
+        print(f"    least free stack         main loop {min(p['loop_stack_free'] for p in stacks)} B, "
+              f"OBD task {min(p['elm_stack_free'] for p in stacks)} B")
+
+
 def summarize(path, recs, st, show_gaps=False):
     gps = [r for r in recs if "status" in r]
     obd = [r for r in recs if "obd_status" in r]
     boots = [r for r in recs if "boot_reason" in r]
     health = [r for r in recs if "health" in r]
+    perf = [r for r in recs if "perf" in r]
     print(path)
     if not st["header_ok"]:
         print("  NOT A TLOG FILE (bad header)")
@@ -304,6 +328,8 @@ def summarize(path, recs, st, show_gaps=False):
         print(f"  OBD records with impossible contents: {st['bad_obd']}")
     if health:
         summarize_health(health)
+    if perf:
+        summarize_perf(perf)
     if obd:
         summarize_obd(obd)
         sup = supported_pids(obd)

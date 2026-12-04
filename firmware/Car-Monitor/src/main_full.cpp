@@ -123,6 +123,8 @@ void setup() {
   uint8_t why = (uint8_t)esp_reset_reason();
   Serial.printf("boot: %s (reset reason %u)\n", bootReasonName(why), (unsigned)why);
   loggerSetBootReason(why);
+  dash.bootKnown = true;                           // shown on the SYSTEM page
+  dash.bootReason = why;
   gpsInit();
   loggerInit();          // a failure here is not fatal: loggerUpdate() keeps retrying
   displayInit();
@@ -135,7 +137,7 @@ void loop() {
   // Loop period, measured the same way as in main.cpp so the two builds can be compared.
   static uint32_t prevStart = 0;
   static uint32_t printUs = 0;
-  static Stat loopWin, loopAll, dispWin;
+  static Stat loopWin, loopAll, dispWin, gpsWin, logWin, dashWin;
   uint32_t start = micros();
   if (prevStart != 0) {
     uint32_t period = start - prevStart;
@@ -147,10 +149,14 @@ void loop() {
   prevStart = start;
 
   GpsFix fix;
+  uint32_t g0 = micros();
   gpsPoll(fix);
   lastFix = fix;
   GpsStatus gst = gpsGetStatus();
+  statRecord(gpsWin, micros() - g0);
+  uint32_t l0 = micros();
   loggerUpdate(fix, gst, gpsFixCount());
+  statRecord(logWin, micros() - l0);
 
   ElmLogItem item;                                   // OBD readings waiting to be logged
   while (elmPopLog(item)) {
@@ -176,7 +182,9 @@ void loop() {
   }
 
   uint32_t now = millis();
+  uint32_t u0 = micros();
   updateDash(now, gst);
+  statRecord(dashWin, micros() - u0);
   uint32_t d0 = micros();
   displayTick(dash, now);
   statRecord(dispWin, micros() - d0);
@@ -213,6 +221,22 @@ void loop() {
     h.queueDrops = elmQueueDrops();
     h.freeHeap = ESP.getFreeHeap();
     loggerLogHealth(h, now);
+
+    PerfRecord pf;                                     // where the time goes, and how close the limits are
+    pf.maxGpsUs = gpsWin.maxV;
+    pf.maxLoggerUs = logWin.maxV;
+    pf.maxDashUs = dashWin.maxV;
+    pf.gpsRxPeak = gpsRxPeakTake();
+    pf.loopStackFree = (uint32_t)uxTaskGetStackHighWaterMark(NULL);
+    pf.elmStackFree = elmStackFreeBytes();
+    loggerLogPerf(pf, now);
+    Serial.printf("perf parts us max: gps %lu logger %lu dash %lu display %lu | gps rx peak %lu/%lu B | stack free: loop %lu elm %lu B\n",
+                  (unsigned long)pf.maxGpsUs, (unsigned long)pf.maxLoggerUs, (unsigned long)pf.maxDashUs,
+                  (unsigned long)dispWin.maxV, (unsigned long)pf.gpsRxPeak, (unsigned long)GPS_RX_BUFFER_BYTES,
+                  (unsigned long)pf.loopStackFree, (unsigned long)pf.elmStackFree);
+    statReset(gpsWin);
+    statReset(logWin);
+    statReset(dashWin);
     statReset(loopWin);
     statReset(dispWin);
     printUs = micros() - p0;

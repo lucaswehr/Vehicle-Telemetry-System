@@ -316,12 +316,32 @@ void test_trip_time_format() {
 void test_system_page_healthy() {
   DashPage p = build(healthy(), 2);
   TEST_ASSERT_EQUAL_STRING("SYSTEM", p.title);
-  TEST_ASSERT_EQUAL(5, p.count);
+  TEST_ASSERT_EQUAL(6, p.count);
   expectField(p, "SD CARD", "LOGGING", Level::OK);
   expectField(p, "SD FREE", "14.6 GB", Level::OK);
   expectField(p, "ELM327", "LIVE", Level::OK);
   expectField(p, "GPS", "FIX", Level::OK);
   expectField(p, "SATELLITES", "9", Level::OK);
+}
+
+void test_last_boot_row() {
+  DashInput in = healthy();
+  expectField(build(in, 2), "LAST BOOT", "--", Level::NONE);                 // reason not known yet: never a guess
+  in.bootKnown = true;
+  in.bootReason = BOOT_POWERON;  expectField(build(in, 2), "LAST BOOT", "POWER-ON", Level::OK);
+  in.bootReason = BOOT_SOFTWARE; expectField(build(in, 2), "LAST BOOT", "SOFTWARE", Level::INFO);
+  in.bootReason = BOOT_TASK_WDT; expectField(build(in, 2), "LAST BOOT", "TASK WATCHDOG", Level::BAD);
+  in.bootReason = BOOT_PANIC;    expectField(build(in, 2), "LAST BOOT", "CRASH", Level::BAD);
+  in.bootReason = BOOT_BROWNOUT; expectField(build(in, 2), "LAST BOOT", "BROWNOUT", Level::BAD);
+  in.bootReason = 200;           expectField(build(in, 2), "LAST BOOT", "UNKNOWN", Level::INFO);
+}
+
+void test_boot_text_fits_the_field() {
+  for (int r = 0; r < 256; r++) {                                            // every possible reason fits the row
+    Level lv;
+    const char* t = dashBootText((uint8_t)r, lv);
+    TEST_ASSERT_TRUE(strlen(t) < sizeof(DashField().value));
+  }
 }
 
 void test_sd_states() {
@@ -558,6 +578,8 @@ int main() {
   RUN_TEST(test_trip_top_speed_and_reset);
   RUN_TEST(test_trip_time_format);
   RUN_TEST(test_system_page_healthy);
+  RUN_TEST(test_last_boot_row);
+  RUN_TEST(test_boot_text_fits_the_field);
   RUN_TEST(test_sd_states);
   RUN_TEST(test_sd_free_formatting_and_levels);
   RUN_TEST(test_elm_states);

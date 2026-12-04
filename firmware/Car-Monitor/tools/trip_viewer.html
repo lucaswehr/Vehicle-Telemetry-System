@@ -239,7 +239,7 @@ tr:last-child td { border-bottom: 0; }
 </div>
 <script>
 // ---- TLOG parser: a port of tools/read_trip.py ------------------------------------------------------------
-const TLOG = { MAGIC: 0xA5, HEADER: 11, MAX_PAYLOAD: 64, GPS_LEN: 20, ELM_LEN: 7, BOOT_LEN: 1, HEALTH_LEN: 24 };
+const TLOG = { MAGIC: 0xA5, HEADER: 11, MAX_PAYLOAD: 64, GPS_LEN: 20, ELM_LEN: 7, BOOT_LEN: 1, HEALTH_LEN: 24, PERF_LEN: 24 };
 const MIN_MOVING_MPH = 5.0;
 const PID_ADAPTER_VOLTAGE = 0xF0;
 const SUPPORT_PIDS = [0x00, 0x20, 0x40, 0x60];
@@ -302,7 +302,7 @@ function parseTrip(buf) {
   const d = new Uint8Array(buf), dv = new DataView(buf), n = d.length;
   const st = { version: null, headerOk: false, records: 0, crcFailures: 0, bytesSkipped: 0, unknownTypes: 0,
     seqGaps: 0, seqMissing: 0, timeGaps: 0, timeGapMs: 0, truncatedTail: 0, badObd: 0, gaps: [] };
-  const out = { gps: [], obd: [], boots: [], health: [], stats: st, bytes: n };
+  const out = { gps: [], obd: [], boots: [], health: [], perf: [], stats: st, bytes: n };
   if (n < 5 || d[0] !== 0x54 || d[1] !== 0x4C || d[2] !== 0x4F || d[3] !== 0x47) return out;
   st.headerOk = true; st.version = d[4];
 
@@ -355,6 +355,11 @@ function parseTrip(buf) {
       out.health.push({ seq, tms, loopUs: dv.getUint32(p, true), flushUs: dv.getUint32(p + 4, true),
         displayUs: dv.getUint32(p + 8, true), dropped: dv.getUint32(p + 12, true),
         queueDrops: dv.getUint32(p + 16, true), freeHeap: dv.getUint32(p + 20, true) });
+    } else if (type === 6 && len === TLOG.PERF_LEN) {
+      desc = 'perf';
+      out.perf.push({ seq, tms, gpsUs: dv.getUint32(p, true), loggerUs: dv.getUint32(p + 4, true),
+        dashUs: dv.getUint32(p + 8, true), rxPeak: dv.getUint32(p + 12, true),
+        loopStack: dv.getUint32(p + 16, true), elmStack: dv.getUint32(p + 20, true) });
     } else {
       st.unknownTypes++;
     }
@@ -1150,6 +1155,19 @@ function renderIntegrity() {
       ['Slowest display update', `${fmt(mx('displayUs') / 1000, 1)} ms  (${over('displayUs')} seconds over 500 ms)`],
       ['Dropped records', fmt(h[h.length - 1].dropped)], ['OBD queue drops', fmt(h[h.length - 1].queueDrops)],
       ['Lowest free RAM', `${fmt(Math.min(...h.map(r => r.freeHeap)) / 1024, 0)} KB`]])));
+  }
+
+  // where the loop spends its time (newer trip files only)
+  if (t.p.perf && t.p.perf.length) {
+    const pf = t.p.perf, mxp = (k) => Math.max(...pf.map(r => r[k]));
+    const rx = mxp('rxPeak'), GPS_RX = 1024;                 // size of the firmware's GPS serial buffer (gps.h)
+    const live = pf.filter(r => r.loopStack || r.elmStack);
+    box.append(card('Loop breakdown (slowest part in any one second)', kv([
+      ['GPS read + parse', `${fmt(mxp('gpsUs') / 1000, 1)} ms`],
+      ['Logger update (includes SD flush)', `${fmt(mxp('loggerUs') / 1000, 1)} ms`],
+      ['Dashboard update', `${fmt(mxp('dashUs') / 1000, 1)} ms`],
+      ['GPS buffer peak', `${fmt(rx)} of ${GPS_RX} bytes (${fmt(100 * rx / GPS_RX, 0)}% full)`],
+      ['Least free stack', live.length ? `main loop ${fmt(Math.min(...live.map(r => r.loopStack)))} B, OBD task ${fmt(Math.min(...live.map(r => r.elmStack)))} B` : 'not recorded']])));
   }
 
   // signal table
