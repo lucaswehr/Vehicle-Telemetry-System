@@ -5,6 +5,8 @@
 #include <Arduino.h>
 #include <string.h>
 #include <esp_system.h>
+#include <esp_task_wdt.h>
+#include <esp_idf_version.h>
 #include "gps.h"
 #include "logger.h"
 #include "metrics.h"
@@ -15,6 +17,26 @@
 #include "tripname.h"
 
 static const int LOCAL_STD_OFFSET_HOURS = -8;    // Pacific Standard Time; US daylight saving is added automatically
+
+// Task watchdog: if loop() does not come back around within this long, the chip resets itself. Normal passes
+// take well under a second (worst seen: 185 ms), so 10 s only ever fires on a real hang. The reset reason is
+// recorded in the next trip file (loggerSetBootReason), where it shows up as "task watchdog".
+static const uint32_t WDT_TIMEOUT_S = 10;
+
+static void watchdogStart() {
+#if ESP_IDF_VERSION_MAJOR >= 5
+  esp_task_wdt_config_t cfg = {};
+  cfg.timeout_ms = WDT_TIMEOUT_S * 1000;
+  cfg.idle_core_mask = 0;                      // watch only loop(), not the idle tasks
+  cfg.trigger_panic = true;                    // reset instead of just printing a warning
+  esp_err_t e = esp_task_wdt_reconfigure(&cfg);
+  if (e != ESP_OK) e = esp_task_wdt_init(&cfg);
+#else
+  esp_err_t e = esp_task_wdt_init(WDT_TIMEOUT_S, true);
+#endif
+  if (e == ESP_OK) e = esp_task_wdt_add(NULL);  // NULL = this task (the Arduino loop task)
+  Serial.printf("watchdog: %s (%lu s)\n", e == ESP_OK ? "on" : "FAILED to start", (unsigned long)WDT_TIMEOUT_S);
+}
 
 static DashInput dash;
 static GpsFix lastFix;
@@ -105,9 +127,11 @@ void setup() {
   loggerInit();          // a failure here is not fatal: loggerUpdate() keeps retrying
   displayInit();
   elmStart();
+  watchdogStart();       // last, so slow start-up work (SD mount, display init) cannot trip it
 }
 
 void loop() {
+  esp_task_wdt_reset();                              // "still alive": must happen at least every WDT_TIMEOUT_S
   // Loop period, measured the same way as in main.cpp so the two builds can be compared.
   static uint32_t prevStart = 0;
   static uint32_t printUs = 0;
@@ -160,6 +184,10 @@ void loop() {
     char c = (char)Serial.read();
     if (c == 'n') displayNextPage();
     else if (c == 't') displayToggleTouch();
+    else if (c == 'h') {                             // bench test only: hang on purpose to prove the watchdog resets us
+      Serial.println("hanging on purpose; expect a reset in about 10 s");
+      while (true) {}
+    }
   }
 
   static uint32_t last = 0;
