@@ -1,0 +1,68 @@
+# Continuous integration: every push and pull request gets a clean machine that
+# runs the unit tests and builds the firmware, so a broken change is caught
+# before it ever reaches the car.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same branch cancels the older run that is still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# The PlatformIO project lives in a subfolder of the repo.
+defaults:
+  run:
+    working-directory: firmware/Car-Monitor
+
+jobs:
+  # Job 1: the pure-logic libraries (lib/) tested on the runner itself with Unity.
+  # No board needed; this is the same command you run locally.
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      - name: Run native unit tests
+        run: pio test -e native
+
+  # Job 2: compile the firmware for the ESP32. Nothing is flashed; the point is to
+  # prove it still builds. One job per environment, in parallel.
+  #   esp32dev = logger-only baseline, car = the full firmware that runs in the Taurus.
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [esp32dev, car]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Reuse the downloaded ESP32 toolchain and libraries between runs
+      # (otherwise every run re-downloads several hundred MB).
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/Car-Monitor/platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      - name: Build ${{ matrix.env }}
+        run: pio run -e ${{ matrix.env }}
