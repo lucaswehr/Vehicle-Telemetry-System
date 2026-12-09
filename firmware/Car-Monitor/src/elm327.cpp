@@ -17,7 +17,7 @@ static const uint8_t  RESPONSES_HINT  = 1;        // "010C1": reply as soon as o
 
 static BluetoothSerial SerialBT;
 static bool btUp = false;
-static ElmPoll poll;
+static ElmPoll elmPoll;
 
 static ElmSnapshot snap;
 static portMUX_TYPE snapMux = portMUX_INITIALIZER_UNLOCKED;
@@ -222,25 +222,25 @@ static ElmLink linkFor(PollMode m) {
 // ---------- the task ----------
 
 static void elmTask(void*) {
-  pollInit(poll, 0);
+  pollInit(elmPoll, 0);
   bool everConnected = false;
   bool carAnsweredLast = false;
   bool probeDone = false;
   PollMode lastMode = PollMode::DOWN;
 
-  pollOnLinkLost(poll, millis());
-  poll.retryAtMs = millis();                       // first connection attempt right away
+  pollOnLinkLost(elmPoll, millis());
+  elmPoll.retryAtMs = millis();                       // first connection attempt right away
   setLink(ElmLink::CONNECTING);
 
   for (;;) {
     uint32_t now = millis();
 
-    if (poll.mode == PollMode::DOWN) {
-      if (pollReconnectDue(poll, now)) {
+    if (elmPoll.mode == PollMode::DOWN) {
+      if (pollReconnectDue(elmPoll, now)) {
         setLink(ElmLink::CONNECTING);
         Serial.println("ELM: connecting...");
         bool ok = connectAndInit();
-        pollOnReconnect(poll, ok, millis());
+        pollOnReconnect(elmPoll, ok, millis());
         if (ok) {
           everConnected = true;
           carAnsweredLast = false;                 // the first PID request may wait for the protocol search
@@ -249,7 +249,7 @@ static void elmTask(void*) {
           Serial.println("ELM: connected");
         } else {
           setLink(everConnected ? ElmLink::DOWN : ElmLink::OFF);
-          Serial.printf("ELM: connect failed, retry in %lu ms\n", (unsigned long)poll.backoffMs);
+          Serial.printf("ELM: connect failed, retry in %lu ms\n", (unsigned long)elmPoll.backoffMs);
         }
       } else {
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -258,14 +258,14 @@ static void elmTask(void*) {
     }
 
     if (!SerialBT.connected()) {                   // the adapter dropped the link
-      pollOnLinkLost(poll, now);
+      pollOnLinkLost(elmPoll, now);
       setLink(ElmLink::DOWN);
       Serial.println("ELM: link lost");
       continue;
     }
 
     PollRequest req;
-    if (!pollNext(poll, now, req)) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
+    if (!pollNext(elmPoll, now, req)) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
 
     Result r = doRequest(req, carAnsweredLast);
     uint32_t done = millis();
@@ -273,18 +273,18 @@ static void elmTask(void*) {
     bool probeNow = !probeDone && req.kind == PollKind::PID && r.status == ElmStatus::OK;
 
     PollLog log;
-    pollOnResult(poll, r.status, done, log);
+    pollOnResult(elmPoll, r.status, done, log);
     if (r.status == ElmStatus::OK) storeValue(req.pid, r.value, done);
 
     if (log.log) queueLog(done, log.pid, log.status, r.raw, r.n);
 
     if (probeNow) { probeDone = true; probeSupportedPids(); }
 
-    if (poll.mode != lastMode) {
-      lastMode = poll.mode;
-      if (poll.mode == PollMode::KEY_OFF) Serial.println("ELM: car stopped answering (key off)");
-      else if (poll.mode == PollMode::NORMAL) Serial.println("ELM: car answering again");
-      if (poll.mode != PollMode::DOWN) setLink(linkFor(poll.mode));
+    if (elmPoll.mode != lastMode) {
+      lastMode = elmPoll.mode;
+      if (elmPoll.mode == PollMode::KEY_OFF) Serial.println("ELM: car stopped answering (key off)");
+      else if (elmPoll.mode == PollMode::NORMAL) Serial.println("ELM: car answering again");
+      if (elmPoll.mode != PollMode::DOWN) setLink(linkFor(elmPoll.mode));
     }
   }
 }
