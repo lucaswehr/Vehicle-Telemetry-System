@@ -30,6 +30,7 @@ Rule for this README: a feature is only marked done once it works, and every pha
 | 10. Power and parked-drain alarm | To do | Not started. |
 | 11. Install and final testing | In progress | Real drives logged. More trips needed. |
 | 12. Write-up | In progress | Measured results below. Diagram, wiring and format spec to do. |
+| 13. ML analysis | To do | In Progress. | Planned: a fuel-use model trained on logged trips. |
 
 ## What works today
 
@@ -161,6 +162,18 @@ The phases below are not finished, so their original goals are kept. Parts that 
 
 **Done when:** Someone who has never seen the project can understand what I built and trust the numbers.
 
+### Phase 13: ML Analysis (In Progress)
+
+**Goal:** Use the logged drives to train a small model, and check honestly whether it beats a simple baseline.
+
+- Write a script that loads every trip with the existing parser into one table, one row per second (speed, RPM, throttle, engine load, coolant temperature, airflow).
+- Predict fuel use from the readings that do not include the airflow sensor, so the model has something real to learn.
+- Train a baseline first (linear regression), then a small PyTorch network. Split the data by whole trips, not by random rows, so the test is honest.
+- Report the error of both, and keep the simpler model if the network does not beat it.
+- Later, once the IMU is wired, add driving-behavior features and try spotting unusual engine readings.
+
+**Done when:** A table in this README compares the baseline and the network on trips the model has never seen, and states how many hours of driving were used.
+
 ## Skills This Project Is Meant to Build
 
-C/C++ on a microcontroller, UART, SPI, and I2C, FreeRTOS tasks and queues, binary protocol and file format design, fault handling and watchdogs, Bluetooth client work, unit testing and CI, and test tooling in Python.
+C/C++ on a microcontroller, UART, SPI, and I2C, FreeRTOS tasks and queues, binary protocol and file format design, fault handling and watchdogs, Bluetooth client work, unit testing and CI, test tooling in Python, and data analysis with machine learning in PyTorch (planned).
