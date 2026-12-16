@@ -47,6 +47,18 @@ ElmStatus elmParseMode01(const char* raw, uint8_t pid, float& value);
 // both are left untouched on any other status. This is what goes into the log.
 ElmStatus elmParseMode01Raw(const char* raw, uint8_t pid, uint8_t* out, uint8_t& n);
 
+// ---------- Check engine light (mode 01, PID 01: monitor status) ----------
+constexpr uint8_t PID_MONITOR_STATUS = 0x01;
+
+// The first data byte (A) of the answer holds two things: bit 7 is the check engine light (1 = on) and bits 0..6
+// are the number of stored trouble codes the car is holding (0..127). The other three bytes describe the car's
+// self-tests and are not decoded here.
+// This is not a single number, so elmParseMode01 refuses PID 01 (UNSUPPORTED_PID): decoding it as a float would turn
+// "light off, no codes" into a bare 0 that looks like any other reading.
+// On OK both outputs are set. On any other status they are left untouched, so a failed read can never look like
+// "light off, no codes". If several modules answer, the first answer is used.
+ElmStatus elmParseMil(const char* raw, bool& lightOn, uint8_t& codeCount);
+
 const char* elmStatusName(ElmStatus s);
 
 // Builds the request text for a mode 01 PID, for example PID 0x0C gives "010C" (without the carriage

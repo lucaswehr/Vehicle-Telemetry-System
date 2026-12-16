@@ -166,6 +166,16 @@ void loop() {
     loggerLogElm(e, item.tMs);                         // logged once a trip is open; it never decides when a trip starts
   }
 
+  ElmDtcItem dtcItem;                                  // trouble-code reports (trip start, and when they change)
+  while (elmPopDtc(dtcItem)) {
+    DtcRecord d;
+    d.mode = dtcItem.rep.mode;
+    d.light = dtcItem.rep.light;
+    d.count = dtcItem.rep.list.count;
+    for (uint8_t i = 0; i < d.count; i++) d.code[i] = dtcItem.rep.list.code[i];
+    loggerLogDtc(d, dtcItem.tMs);
+  }
+
   static bool probeHandedOver = false;                 // the car's supported-PID answers, once the probe is done
   if (!probeHandedOver && elmProbeCount() > 0) {
     ElmRecord pr[4];

@@ -3,6 +3,7 @@
 #include <math.h>
 #include <string.h>
 #include "logger.h"
+#include "dtc.h"
 #include "logfmt.h"
 #include "tripname.h"
 #include "sdstate.h"
@@ -42,6 +43,9 @@ static const uint8_t PROBE_MAX = 4;          // the supported-PID answers (PIDs 
 static ElmRecord probeRec[PROBE_MAX];
 static uint32_t  probeT[PROBE_MAX];
 static uint8_t   probeN = 0;
+static DtcRecord dtcLast[2];                  // latest code report per kind: [0] stored, [1] pending
+static uint32_t  dtcLastT[2];
+static bool      dtcHave[2] = {false, false};
 static PreRoll  preroll;                     // the last few seconds, kept while no file is open
 static uint8_t  bootReason = BOOT_UNKNOWN;   // why the board restarted (see loggerSetBootReason)
 static bool     bootPending = false;         // not yet written to a trip file
@@ -210,6 +214,17 @@ static bool openTripFile(const GpsFix& fix) {
     pendingRecs++;
     records++;
   }
+  for (uint8_t i = 0; i < 2; i++) {          // the latest trouble-code reports, so each file says what the car reported
+    if (!dtcHave[i]) continue;
+    uint8_t rec[LOG_MAX_RECORD];
+    size_t n = encodeDtc(dtcLast[i], seq++, dtcLastT[i], rec, sizeof rec);
+    if (!n) continue;
+    if (used + n > sizeof buf && !flushBuf()) return false;
+    memcpy(buf + used, rec, n);
+    used += n;
+    pendingRecs++;
+    records++;
+  }
   if (!flushBuf()) return false;
   preRollClear(preroll);
   Serial.printf("logging to %s\n", path);
@@ -348,6 +363,19 @@ void loggerSetProbe(const ElmRecord* recs, const uint32_t* tMs, uint8_t n) {
   if (health.state == SdState::LOGGING) {
     for (uint8_t i = 0; i < probeN; i++) loggerLogElm(probeRec[i], probeT[i]);
   }
+}
+
+// A trouble-code report. Kept for the next trip file, and written now if a file is already open.
+void loggerLogDtc(const DtcRecord& d, uint32_t tMs) {
+  uint8_t i = (d.mode == DTC_MODE_PENDING) ? 1 : 0;
+  if (d.mode != DTC_MODE_STORED && d.mode != DTC_MODE_PENDING) return;
+  dtcLast[i] = d;
+  dtcLastT[i] = tMs;
+  dtcHave[i] = true;
+  if (health.state != SdState::LOGGING) return;
+  uint8_t rec[LOG_MAX_RECORD];
+  size_t n = encodeDtc(d, seq++, tMs, rec, sizeof rec);
+  if (n) appendLive(rec, n);
 }
 
 // One-second health record. Only written while a file is open (it would crowd the lead-in buffer otherwise).

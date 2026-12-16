@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include "dashmodel.h"      // Sample, ElmLink
+#include "dtc_watch.h"     // DtcReport, DtcList
 
 // Hardware layer for the ELM327 Bluetooth Classic adapter. It runs in its own FreeRTOS task, so the
 // slow parts (finding the adapter, connecting, waiting for replies) never stall GPS, SD logging or the
@@ -21,9 +22,30 @@ struct ElmLogItem {
   uint8_t  raw[4];       // as the car sent them; the voltage is millivolts, big-endian
 };
 
+// A trouble-code report the logger should write (the light and code lists changed, or the trip began).
+struct ElmDtcItem {
+  uint32_t  tMs;
+  DtcReport rep;
+};
+
+// What the car last said about the check engine light and its codes, for the screen. Nothing is shown as
+// "none" until the car has actually answered: the *Known flags stay false after a failed or missing answer.
+struct ElmDtcState {
+  bool     lightKnown = false;
+  bool     lightOn = false;
+  uint8_t  carCount = 0;          // the car's own count of stored codes (PID 01 01)
+  bool     storedKnown = false;
+  bool     pendingKnown = false;
+  DtcList  stored;
+  DtcList  pending;
+  uint32_t lightAtMs = 0;         // when the light was last read (millis)
+};
+
 void     elmStart();                          // creates the task; call once from setup()
 void     elmGetSnapshot(ElmSnapshot& out);    // thread-safe copy
 bool     elmPopLog(ElmLogItem& out);          // next reading for the log; false when none are waiting
+bool     elmPopDtc(ElmDtcItem& out);          // next code report for the log; false when none are waiting
+void     elmGetDtcState(ElmDtcState& out);    // thread-safe copy
 uint32_t elmQueueDrops();
 uint32_t elmStackFreeBytes();                 // least free stack the OBD task has had, in bytes (0 if not started)
 

@@ -360,6 +360,60 @@ void test_supported_pid_blocks_decode_as_raw_bytes() {
   TEST_ASSERT_TRUE(elmParseMode01Raw("41 80 00 00 00 00\r\r>", 0x80, raw, n) == ElmStatus::UNSUPPORTED_PID);   // beyond what the probe asks
 }
 
+// ---- check engine light (PID 01) ----
+void test_mil_light_on_with_codes() {
+  bool on = false; uint8_t n = 99;
+  TEST_ASSERT_TRUE(elmParseMil("41 01 82 07 E5 00\r\r>", on, n) == ElmStatus::OK);   // 0x82: light on, 2 codes
+  TEST_ASSERT_TRUE(on);
+  TEST_ASSERT_EQUAL_UINT8(2, n);
+}
+void test_mil_light_off_cases() {
+  bool on = true; uint8_t n = 99;
+  TEST_ASSERT_TRUE(elmParseMil("41 01 00 07 E5 00\r\r>", on, n) == ElmStatus::OK);   // healthy: off, none
+  TEST_ASSERT_FALSE(on);
+  TEST_ASSERT_EQUAL_UINT8(0, n);
+  on = true; n = 99;
+  TEST_ASSERT_TRUE(elmParseMil("41 01 02 07 E5 00\r\r>", on, n) == ElmStatus::OK);   // codes held, light off
+  TEST_ASSERT_FALSE(on);
+  TEST_ASSERT_EQUAL_UINT8(2, n);
+}
+void test_mil_count_uses_only_the_low_seven_bits() {
+  bool on = false; uint8_t n = 0;
+  TEST_ASSERT_TRUE(elmParseMil("41 01 FF 00 00 00\r>", on, n) == ElmStatus::OK);
+  TEST_ASSERT_TRUE(on);
+  TEST_ASSERT_EQUAL_UINT8(127, n);                 // not 255: the top bit is the light
+  TEST_ASSERT_TRUE(elmParseMil("41 01 7F 00 00 00\r>", on, n) == ElmStatus::OK);
+  TEST_ASSERT_FALSE(on);
+  TEST_ASSERT_EQUAL_UINT8(127, n);
+}
+void test_mil_tolerates_adapter_noise() {
+  bool on = false; uint8_t n = 0;
+  TEST_ASSERT_TRUE(elmParseMil("0101\rSEARCHING...\r41018107E500\r\r>", on, n) == ElmStatus::OK);   // echo, text, no spaces
+  TEST_ASSERT_TRUE(on);
+  TEST_ASSERT_EQUAL_UINT8(1, n);
+  on = false; n = 0;
+  TEST_ASSERT_TRUE(elmParseMil("41 01 83 07 e5 00\r>", on, n) == ElmStatus::OK);                      // lower case
+  TEST_ASSERT_TRUE(on);
+  TEST_ASSERT_EQUAL_UINT8(3, n);
+}
+void test_mil_failures_leave_outputs_alone() {
+  bool on = true; uint8_t n = 99;
+  TEST_ASSERT_TRUE(elmParseMil("NO DATA\r\r>", on, n) == ElmStatus::NO_DATA);
+  TEST_ASSERT_TRUE(elmParseMil("UNABLE TO CONNECT\r\r>", on, n) == ElmStatus::UNABLE_TO_CONNECT);
+  TEST_ASSERT_TRUE(elmParseMil("CAN ERROR\r\r>", on, n) == ElmStatus::BUS_ERROR);
+  TEST_ASSERT_TRUE(elmParseMil("41 0C 1A F8\r\r>", on, n) == ElmStatus::WRONG_PID);        // answer to another PID
+  TEST_ASSERT_TRUE(elmParseMil("41 01 82\r\r>", on, n) == ElmStatus::BAD_FORMAT);          // truncated: needs 4 bytes
+  TEST_ASSERT_TRUE(elmParseMil("", on, n) == ElmStatus::BAD_FORMAT);
+  TEST_ASSERT_TRUE(elmParseMil(nullptr, on, n) == ElmStatus::BAD_FORMAT);
+  TEST_ASSERT_TRUE(on);                                 // never touched by any failure above
+  TEST_ASSERT_EQUAL_UINT8(99, n);
+}
+void test_mil_is_not_a_plain_number() {
+  float v = SENTINEL;
+  TEST_ASSERT_TRUE(elmParseMode01("41 01 82 07 E5 00\r\r>", PID_MONITOR_STATUS, v) == ElmStatus::UNSUPPORTED_PID);
+  TEST_ASSERT_EQUAL_FLOAT(SENTINEL, v);                // so "light off, no codes" can never pass as a reading of 0
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_rpm);
@@ -402,5 +456,11 @@ int main() {
   RUN_TEST(test_supported_failures);
   RUN_TEST(test_voltage_forms);
   RUN_TEST(test_voltage_failures);
+  RUN_TEST(test_mil_light_on_with_codes);
+  RUN_TEST(test_mil_light_off_cases);
+  RUN_TEST(test_mil_count_uses_only_the_low_seven_bits);
+  RUN_TEST(test_mil_tolerates_adapter_noise);
+  RUN_TEST(test_mil_failures_leave_outputs_alone);
+  RUN_TEST(test_mil_is_not_a_plain_number);
   return UNITY_END();
 }

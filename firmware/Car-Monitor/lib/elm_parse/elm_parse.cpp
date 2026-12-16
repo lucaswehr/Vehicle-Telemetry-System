@@ -158,6 +158,15 @@ bool elmMode01Request(uint8_t pid, char* out, size_t cap, uint8_t responses) {
   return true;
 }
 
+ElmStatus elmParseMil(const char* raw, bool& lightOn, uint8_t& codeCount) {
+  uint8_t d[4];
+  ElmStatus s = extractData(raw, PID_MONITOR_STATUS, 4, d);
+  if (s != ElmStatus::OK) return s;
+  lightOn   = (d[0] & 0x80) != 0;
+  codeCount = (uint8_t)(d[0] & 0x7F);
+  return ElmStatus::OK;
+}
+
 ElmStatus elmParseSupported(const char* raw, uint8_t basePid, uint32_t& mask) {
   if (basePid != 0x00 && basePid != 0x20 && basePid != 0x40 && basePid != 0x60 && basePid != 0x80 &&
       basePid != 0xA0 && basePid != 0xC0)

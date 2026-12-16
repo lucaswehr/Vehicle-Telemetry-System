@@ -12,6 +12,7 @@ static const char*    ADAPTER_PIN     = "1234";
 static const uint32_t REPLY_MS        = 1500;     // normal reply timeout (queries take about 65 ms)
 static const uint32_t SEARCH_REPLY_MS = 12000;    // after a silent car the adapter may be searching for the protocol
 static const uint32_t INIT_REPLY_MS   = 3000;
+static const uint32_t DTC_REPLY_MS    = 3000;     // trouble-code replies can span several frames
 static const uint8_t  RESPONSES_HINT  = 1;        // "010C1": reply as soon as one answer arrives (4x faster)
 // ---------------------
 
@@ -22,6 +23,9 @@ static ElmPoll elmPoll;
 static ElmSnapshot snap;
 static portMUX_TYPE snapMux = portMUX_INITIALIZER_UNLOCKED;
 static QueueHandle_t logQueue = nullptr;
+static QueueHandle_t dtcQueue = nullptr;          // code reports for the logger (rare: start of trip and changes)
+static ElmDtcState dtcState;                      // guarded by snapMux
+static DtcWatch dtcW;                             // used by the ELM task only
 static volatile uint32_t queueDrops = 0;
 
 static void setLink(ElmLink l) {
@@ -44,6 +48,16 @@ void elmGetSnapshot(ElmSnapshot& out) {
 
 bool elmPopLog(ElmLogItem& out) {
   return logQueue && xQueueReceive(logQueue, &out, 0) == pdTRUE;
+}
+
+bool elmPopDtc(ElmDtcItem& out) {
+  return dtcQueue && xQueueReceive(dtcQueue, &out, 0) == pdTRUE;
+}
+
+void elmGetDtcState(ElmDtcState& out) {
+  portENTER_CRITICAL(&snapMux);
+  out = dtcState;
+  portEXIT_CRITICAL(&snapMux);
 }
 
 uint32_t elmQueueDrops() { return queueDrops; }
@@ -211,6 +225,52 @@ static void probeSupportedPids() {
   Serial.println(any ? "" : " (no answer)");
 }
 
+// Asks the car one trouble-code question chosen by lib/dtc_watch: the light (PID 01 01), or the stored (mode 03) or
+// pending (mode 07) codes. A failed or missing answer is handed to the watcher as a failure and changes nothing on the
+// screen, so "the car did not answer" is never shown or logged as "no codes".
+static void runDtcAsk(DtcAsk ask) {
+  ElmReplyBuffer b;
+  char cmd[8];
+  if (ask == DtcAsk::LIGHT) {
+    if (!elmMode01Request(PID_MONITOR_STATUS, cmd, sizeof cmd, RESPONSES_HINT)) return;
+    bool got = sendAndWait(cmd, b, REPLY_MS);
+    bool on = false;
+    uint8_t count = 0;
+    ElmStatus st = got ? elmParseMil(elmReplyText(b), on, count) : ElmStatus::BAD_FORMAT;
+    uint32_t done = millis();
+    dtcWatchOnLight(dtcW, st, on, count, done);
+    if (st == ElmStatus::OK) {
+      portENTER_CRITICAL(&snapMux);
+      dtcState.lightKnown = true;
+      dtcState.lightOn = on;
+      dtcState.carCount = count;
+      dtcState.lightAtMs = done;
+      portEXIT_CRITICAL(&snapMux);
+    }
+    return;
+  }
+  uint8_t mode = (ask == DtcAsk::STORED) ? DTC_MODE_STORED : DTC_MODE_PENDING;
+  if (!dtcRequest(mode, cmd, sizeof cmd)) return;
+  bool got = sendAndWait(cmd, b, DTC_REPLY_MS);
+  DtcList list;
+  ElmStatus st = got ? dtcParse(elmReplyText(b), mode, list) : ElmStatus::BAD_FORMAT;
+  uint32_t done = millis();
+  DtcReport rep;
+  bool report = dtcWatchOnCodes(dtcW, mode, st, list, done, rep);
+  if (st == ElmStatus::OK) {
+    portENTER_CRITICAL(&snapMux);
+    if (mode == DTC_MODE_STORED) { dtcState.stored = list; dtcState.storedKnown = true; }
+    else                         { dtcState.pending = list; dtcState.pendingKnown = true; }
+    portEXIT_CRITICAL(&snapMux);
+  }
+  if (report && dtcQueue) {
+    ElmDtcItem it;
+    it.tMs = done;
+    it.rep = rep;
+    if (xQueueSend(dtcQueue, &it, 0) != pdTRUE) queueDrops++;
+  }
+}
+
 static ElmLink linkFor(PollMode m) {
   switch (m) {
     case PollMode::NORMAL:  return ElmLink::LIVE;
@@ -226,6 +286,7 @@ static void elmTask(void*) {
   bool everConnected = false;
   bool carAnsweredLast = false;
   bool probeDone = false;
+  bool dtcArmed = false;                               // the code watcher has been started for this connection / key-on
   PollMode lastMode = PollMode::DOWN;
 
   pollOnLinkLost(elmPoll, millis());
@@ -264,6 +325,20 @@ static void elmTask(void*) {
       continue;
     }
 
+    if (elmPoll.mode != PollMode::NORMAL || !carAnsweredLast) {
+      dtcArmed = false;                            // key off, link down or the car not answering yet: start over next time
+    } else {
+      if (!dtcArmed) {                             // the car just started answering: read the light and the codes now
+        dtcWatchStart(dtcW, now);
+        portENTER_CRITICAL(&snapMux);
+        dtcState = ElmDtcState();                  // nothing is known about this key-on yet
+        portEXIT_CRITICAL(&snapMux);
+        dtcArmed = true;
+      }
+      DtcAsk ask = dtcWatchNext(dtcW, now);
+      if (ask != DtcAsk::NOTHING) { runDtcAsk(ask); continue; }
+    }
+
     PollRequest req;
     if (!pollNext(elmPoll, now, req)) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
 
@@ -297,5 +372,6 @@ uint32_t elmStackFreeBytes() {
 void elmStart() {
   if (logQueue) return;
   logQueue = xQueueCreate(64, sizeof(ElmLogItem));
+  dtcQueue = xQueueCreate(4, sizeof(ElmDtcItem));
   xTaskCreatePinnedToCore(elmTask, "elm", 8192, nullptr, 1, &elmTaskHandle, 0);   // core 0, next to the Bluetooth stack
 }
