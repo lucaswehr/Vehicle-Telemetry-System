@@ -544,6 +544,120 @@ static void test_footer_problems_are_visible() {
   TEST_ASSERT_EQUAL_STRING("OBD...", f.item[1].text);
 }
 
+// ---- CODES page and the CEL footer item ----
+static void setCodes(DtcList& l, uint8_t n, uint16_t a = 0, uint16_t b = 0, uint16_t c = 0) {
+  l.count = n; l.overflow = false;
+  l.code[0] = a; l.code[1] = b; l.code[2] = c;
+}
+
+static DashInput withLight(bool on) {
+  DashInput in = healthy();
+  in.dtcLightKnown = true; in.dtcLightOn = on; in.dtcLightAtMs = NOW; in.dtcCarCount = on ? 2 : 0;
+  dashClockSet(in.clock, 11, 23, 21, 58, 0, NOW);
+  return in;
+}
+
+static void test_codes_page_unknown_shows_dashes() {
+  DashPage p = build(healthy(), 4);
+  TEST_ASSERT_EQUAL_STRING("CODES", p.title);
+  TEST_ASSERT_EQUAL_UINT8(5, p.count);
+  TEST_ASSERT_EQUAL_STRING("--", find(p, "CHECK LIGHT")->value);
+  TEST_ASSERT_EQUAL(Level::NONE, find(p, "CHECK LIGHT")->level);
+  TEST_ASSERT_EQUAL_STRING("--", find(p, "STORED")->value);      // not "NONE": the car has not answered
+  TEST_ASSERT_EQUAL_STRING("--", find(p, "PENDING")->value);
+  TEST_ASSERT_EQUAL_STRING("", p.f[2].value);                    // second rows stay empty
+  TEST_ASSERT_EQUAL_STRING("", p.f[4].value);
+}
+
+static void test_codes_page_answered_with_no_codes() {
+  DashInput in = withLight(false);
+  in.dtcStoredKnown = true; setCodes(in.dtcStored, 0);
+  in.dtcPendingKnown = true; setCodes(in.dtcPending, 0);
+  DashPage p = build(in, 4);
+  expectField(p, "CHECK LIGHT", "OFF", Level::OK);
+  expectField(p, "STORED", "NONE", Level::OK);
+  expectField(p, "PENDING", "NONE", Level::OK);
+}
+
+static void test_codes_page_lists_both_kinds_with_descriptions() {
+  DashInput in = withLight(true);
+  in.dtcStoredKnown = true; setCodes(in.dtcStored, 2, 0x0420, 0x0133);
+  in.dtcPendingKnown = true; setCodes(in.dtcPending, 1, 0x0171);
+  DashPage p = build(in, 4);
+  expectField(p, "CHECK LIGHT", "ON", Level::BAD);
+  TEST_ASSERT_EQUAL_STRING("P0420", p.f[1].value); TEST_ASSERT_EQUAL(Level::BAD, p.f[1].level);
+  TEST_ASSERT_EQUAL_STRING("P0133", p.f[2].value); TEST_ASSERT_EQUAL(Level::BAD, p.f[2].level);
+  TEST_ASSERT_EQUAL_STRING("P0171", p.f[3].value); TEST_ASSERT_EQUAL(Level::WARN, p.f[3].level);
+  TEST_ASSERT_EQUAL_STRING("", p.f[4].value);
+  TEST_ASSERT_TRUE(strlen(p.f[1].detail) > 0);                   // the table knows P0420
+  TEST_ASSERT_EQUAL_STRING(dtcDescribe(0x0420), p.f[1].detail);
+  TEST_ASSERT_EQUAL_STRING("", p.f[2].unit);                     // nothing hidden: no "+N"
+}
+
+static void test_codes_page_more_than_two_shows_a_count() {
+  DashInput in = withLight(true);
+  in.dtcStoredKnown = true; setCodes(in.dtcStored, 5, 0x0420, 0x0133, 0x0301);
+  DashPage p = build(in, 4);
+  TEST_ASSERT_EQUAL_STRING("+3", p.f[2].unit);
+  in.dtcStored.count = DTC_MAX; in.dtcStored.overflow = true;
+  p = build(in, 4);
+  TEST_ASSERT_EQUAL_STRING("+14+", p.f[2].unit);                 // the car had even more than we keep
+}
+
+static void test_codes_page_unknown_code_has_no_description() {
+  DashInput in = withLight(true);
+  in.dtcStoredKnown = true; setCodes(in.dtcStored, 1, 0x1FFF);   // not in the table
+  DashPage p = build(in, 4);
+  TEST_ASSERT_EQUAL_STRING("P1FFF", p.f[1].value);
+  TEST_ASSERT_EQUAL_STRING("", p.f[1].detail);
+}
+
+static void test_codes_page_stale_light_is_not_shown() {
+  DashInput in = withLight(true);
+  DashPage p = build(in, 4, NOW + DASH_DTC_MAX_AGE_MS);          // exactly at the limit: still fresh
+  TEST_ASSERT_EQUAL_STRING("ON", find(p, "CHECK LIGHT")->value);
+  p = build(in, 4, NOW + DASH_DTC_MAX_AGE_MS + 1);
+  TEST_ASSERT_EQUAL_STRING("--", find(p, "CHECK LIGHT")->value);
+  TEST_ASSERT_EQUAL(Level::NONE, find(p, "CHECK LIGHT")->level);
+}
+
+static void test_codes_page_text_fits_and_is_terminated() {
+  DashInput in = withLight(true);
+  in.dtcStoredKnown = in.dtcPendingKnown = true;
+  setCodes(in.dtcStored, 3, 0x0420, 0x0133, 0x0301);
+  setCodes(in.dtcPending, 3, 0x4FFF, 0x3FFF, 0x0171);            // P/C/B/U style letters too
+  DashPage p = build(in, 4);
+  TEST_ASSERT_TRUE(p.count <= DASH_MAX_FIELDS);
+  for (uint8_t i = 0; i < p.count; i++) {
+    TEST_ASSERT_TRUE(strlen(p.f[i].value) < sizeof p.f[i].value);
+    TEST_ASSERT_TRUE(strlen(p.f[i].detail) < sizeof p.f[i].detail);
+    TEST_ASSERT_TRUE(strlen(p.f[i].unit) < sizeof p.f[i].unit);
+  }
+}
+
+static void test_footer_cel_follows_the_light() {
+  DashFooter f;
+  dashFooter(withLight(true), NOW, f);
+  TEST_ASSERT_EQUAL_STRING("CEL", f.item[DASH_FOOTER_CEL].text);
+  TEST_ASSERT_EQUAL(Level::BAD, f.item[DASH_FOOTER_CEL].level);
+  TEST_ASSERT_EQUAL_STRING("9:58 PM", f.item[DASH_FOOTER_CLOCK].text);   // the clock keeps its slot
+  dashFooter(withLight(false), NOW, f);
+  TEST_ASSERT_EQUAL_STRING("", f.item[DASH_FOOTER_CEL].text);
+  dashFooter(healthy(), NOW, f);                                  // never read
+  TEST_ASSERT_EQUAL_STRING("", f.item[DASH_FOOTER_CEL].text);
+  dashFooter(withLight(true), NOW + DASH_DTC_MAX_AGE_MS + 1, f);  // too old to trust
+  TEST_ASSERT_EQUAL_STRING("", f.item[DASH_FOOTER_CEL].text);
+}
+
+static void test_footer_cel_survives_millis_wraparound() {
+  DashInput in = healthy();
+  in.dtcLightKnown = true; in.dtcLightOn = true; in.dtcLightAtMs = 0xFFFFFF00u;
+  DashFooter f;
+  dashFooter(in, 0xFFFFFF00u + 5000u, f);                         // five seconds later, across the wrap
+  TEST_ASSERT_EQUAL_STRING("CEL", f.item[DASH_FOOTER_CEL].text);
+}
+
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_sample_fresh_and_stale);
@@ -598,5 +712,14 @@ int main() {
   RUN_TEST(test_clock_text_twelve_hour_edges);
   RUN_TEST(test_footer_healthy);
   RUN_TEST(test_footer_problems_are_visible);
+  RUN_TEST(test_codes_page_unknown_shows_dashes);
+  RUN_TEST(test_codes_page_answered_with_no_codes);
+  RUN_TEST(test_codes_page_lists_both_kinds_with_descriptions);
+  RUN_TEST(test_codes_page_more_than_two_shows_a_count);
+  RUN_TEST(test_codes_page_unknown_code_has_no_description);
+  RUN_TEST(test_codes_page_stale_light_is_not_shown);
+  RUN_TEST(test_codes_page_text_fits_and_is_terminated);
+  RUN_TEST(test_footer_cel_follows_the_light);
+  RUN_TEST(test_footer_cel_survives_millis_wraparound);
   return UNITY_END();
 }

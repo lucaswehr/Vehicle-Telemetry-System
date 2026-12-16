@@ -75,6 +75,17 @@ static void updateDash(uint32_t now, GpsStatus gst) {
   dash.mafGps = s.mafGps;
   dash.elm = s.link;
 
+  ElmDtcState ds;                                      // check engine light and trouble codes
+  elmGetDtcState(ds);
+  dash.dtcLightKnown = ds.lightKnown;
+  dash.dtcLightOn = ds.lightOn;
+  dash.dtcCarCount = ds.carCount;
+  dash.dtcLightAtMs = ds.lightAtMs;
+  dash.dtcStoredKnown = ds.storedKnown;
+  dash.dtcPendingKnown = ds.pendingKnown;
+  dash.dtcStored = ds.stored;
+  dash.dtcPending = ds.pending;
+
   dash.gps = gst;
   dash.sats = lastFix.sats;
   bool good = (gst == GpsStatus::OK) && lastFix.valid;

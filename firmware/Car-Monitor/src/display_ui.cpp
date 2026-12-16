@@ -27,7 +27,7 @@ static DashFooter shownFooter;
 static bool footerValid = false;
 
 // what is drawn in each row, so only changed rows are redrawn (no flicker)
-struct RowCache { char value[18]; Level level; bool valid; };
+struct RowCache { char value[18]; char detail[30]; Level level; bool valid; };
 static RowCache cache[DASH_MAX_FIELDS];
 
 // Touch filtering. A real tap is a point that stays on the glass for a moment and has sensible coordinates;
@@ -80,10 +80,10 @@ static void drawHeader(const DashPage& p) {
   tft.setTextColor(C_TEXT, C_BG);
   tft.setTextDatum(ML_DATUM);
   tft.drawString(p.title, 10, HEADER_H / 2, 4);
-  for (int i = 0; i < DASH_PAGES; i++) {                       // page dots
-    int cx = SCREEN_W - 20 - (DASH_PAGES - 1 - i) * 22;
-    if (i == page) tft.fillCircle(cx, HEADER_H / 2, 6, C_TEXT);
-    else           tft.drawCircle(cx, HEADER_H / 2, 6, C_LABEL);
+  for (int i = 0; i < DASH_PAGES; i++) {                       // page dots (18 px apart so five fit)
+    int cx = SCREEN_W - 16 - (DASH_PAGES - 1 - i) * 18;
+    if (i == page) tft.fillCircle(cx, HEADER_H / 2, 5, C_TEXT);
+    else           tft.drawCircle(cx, HEADER_H / 2, 5, C_LABEL);
   }
   tft.drawFastHLine(0, HEADER_H - 1, SCREEN_W, C_LINE);
   shownDate[0] = '\0';                                          // force the date to be drawn again
@@ -114,7 +114,8 @@ static void drawFooter(const DashInput& in, uint32_t now) {
   tft.setTextDatum(ML_DATUM);
   int y = FOOTER_TOP + FOOTER_H / 2 + 1;
   int x = 8;
-  for (uint8_t i = 0; i < DASH_FOOTER_ITEMS - 1; i++) {          // status items run left to right
+  for (uint8_t i = 0; i < DASH_FOOTER_ITEMS; i++) {              // status items run left to right
+    if (i == DASH_FOOTER_CLOCK || !f.item[i].text[0]) continue;  // the clock is drawn at the right; empty items take no room
     tft.setTextColor(colorFor(f.item[i].level, true), C_BG);
     if (i == 0 && f.item[i].level == Level::OK) {                 // a filled dot while it is recording
       tft.fillCircle(x + 5, y, 5, C_BAD);
@@ -123,9 +124,9 @@ static void drawFooter(const DashInput& in, uint32_t now) {
     tft.drawString(f.item[i].text, x, y, 2);
     x += tft.textWidth(f.item[i].text, 2) + 12;
   }
-  tft.setTextColor(colorFor(f.item[DASH_FOOTER_ITEMS - 1].level, true), C_BG);   // the clock sits at the right
+  tft.setTextColor(colorFor(f.item[DASH_FOOTER_CLOCK].level, true), C_BG);       // the clock sits at the right
   tft.setTextDatum(MR_DATUM);
-  tft.drawString(f.item[DASH_FOOTER_ITEMS - 1].text, SCREEN_W - 8, y, 2);
+  tft.drawString(f.item[DASH_FOOTER_CLOCK].text, SCREEN_W - 8, y, 2);
 }
 
 static void drawStatic(const DashPage& p) {                    // labels and units, redrawn on page change
@@ -159,9 +160,13 @@ static void drawValue(const DashPage& p, uint8_t i) {
   bool big = (rh >= 69) && isNumeric(f.value);        // font 6 is 48 px tall: label (19 px) + value must fit the row
   int font = big ? 6 : 4;
   tft.fillRect(0, top + 19, SCREEN_W, rh - 20, C_BG);
-  tft.setTextColor(colorFor(f.level, page == 2), C_BG);
+  tft.setTextColor(colorFor(f.level, page == 2 || page == 4), C_BG);
   tft.setTextDatum(TL_DATUM);
   tft.drawString(f.value, 10, top + 19 + (big ? 0 : 6), font);
+  if (f.detail[0]) {                                           // a code's description, small, under the code
+    tft.setTextColor(C_LABEL, C_BG);
+    tft.drawString(f.detail, 10, top + 19 + 6 + 28, 2);
+  }
   drawUnit(p, i);
 }
 
@@ -220,9 +225,11 @@ void displayTick(const DashInput& in, uint32_t now) {
   drawFooter(in, now);
   for (uint8_t i = 0; i < p.count; i++) {
     RowCache& c = cache[i];
-    if (!c.valid || c.level != p.f[i].level || strcmp(c.value, p.f[i].value) != 0) {
+    if (!c.valid || c.level != p.f[i].level || strcmp(c.value, p.f[i].value) != 0 || strcmp(c.detail, p.f[i].detail) != 0) {
       drawValue(p, i);
       strncpy(c.value, p.f[i].value, sizeof c.value);
+      strncpy(c.detail, p.f[i].detail, sizeof c.detail);
+      c.detail[sizeof c.detail - 1] = '\0';
       c.level = p.f[i].level;
       c.valid = true;
     }
