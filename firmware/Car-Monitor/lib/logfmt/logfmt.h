@@ -14,6 +14,8 @@ constexpr size_t  ELM_PAYLOAD_BYTES     = 7;
 constexpr size_t  BOOT_PAYLOAD_BYTES    = 1;
 constexpr size_t  HEALTH_PAYLOAD_BYTES  = 24;
 constexpr size_t  PERF_PAYLOAD_BYTES    = 24;
+constexpr size_t  DTC_HEADER_BYTES      = 3;      // trouble code record: mode, light state, count; then 2 bytes per code
+constexpr uint8_t LOG_DTC_MAX_CODES     = 16;     // must equal DTC_MAX in dtc.h (a test checks)
 constexpr uint8_t ELM_RAW_MAX           = 4;      // longest mode 01 answer we store (4 data bytes)
 
 // Status of one OBD reading. Anything but OK carries no data, so NO DATA can never look like 0.
@@ -24,7 +26,7 @@ constexpr uint8_t ELM_STATUS_ERROR      = 2;      // adapter/bus error, bad repl
 // Pseudo-PID for the adapter's own battery voltage (ATRV): millivolts, big-endian, in raw[0..1].
 constexpr uint8_t ELM_PID_ADAPTER_VOLTAGE = 0xF0;
 
-enum RecordType : uint8_t { REC_GPS = 1, REC_IMU = 2, REC_ELM = 3, REC_BOOT = 4, REC_HEALTH = 5, REC_PERF = 6 };
+enum RecordType : uint8_t { REC_GPS = 1, REC_IMU = 2, REC_ELM = 3, REC_BOOT = 4, REC_HEALTH = 5, REC_PERF = 6, REC_DTC = 7 };
 
 // Why the board last restarted. The numbers are the ESP32's own esp_reset_reason_t values, stored as they come.
 constexpr uint8_t BOOT_UNKNOWN   = 0;
@@ -86,6 +88,22 @@ struct PerfRecord {
   uint32_t elmStackFree;    // least free stack of the OBD task, bytes
 };
 
+// Check engine light state at the moment a trouble code report was written.
+constexpr uint8_t DTC_LIGHT_OFF     = 0;
+constexpr uint8_t DTC_LIGHT_ON      = 1;
+constexpr uint8_t DTC_LIGHT_UNKNOWN = 2;   // the car has not said
+
+// Written when the car reports trouble codes (on connect, and again when the list changes), one record per read.
+// `mode` is the OBD mode the codes came from: 0x03 stored, 0x07 pending, 0x0A permanent. count 0 means the car
+// answered and has no codes of that kind. A read that got no answer writes nothing, so it can never look like
+// "no codes". Codes are the two bytes exactly as the car sent them: 0x0301 is P0301.
+struct DtcRecord {
+  uint8_t  mode;
+  uint8_t  light;                         // DTC_LIGHT_*
+  uint8_t  count;                         // 0..LOG_DTC_MAX_CODES
+  uint16_t code[LOG_DTC_MAX_CODES];
+};
+
 struct Record {
   uint8_t  type;
   uint32_t seq;
@@ -128,7 +146,13 @@ bool decodeBoot(const Record& rec, BootRecord& b);   // false for the wrong type
 size_t encodeHealth(const HealthRecord& h, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap);
 bool decodeHealth(const Record& rec, HealthRecord& h);
 size_t encodePerf(const PerfRecord& p, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap);
-bool decodePerf(const Record& rec, PerfRecord& p);   // false for the wrong type or length   // false for the wrong type or length
+bool decodePerf(const Record& rec, PerfRecord& p);   // false for the wrong type or length
+
+// Variable length: DTC_HEADER_BYTES + 2 * count. Encode returns 0 for a mode other than 03/07/0A, a light value
+// above 2, or more than LOG_DTC_MAX_CODES codes. Decode returns false for the wrong type, a length that does not
+// match the count, or any of those invalid values.
+size_t encodeDtc(const DtcRecord& d, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap);
+bool decodeDtc(const Record& rec, DtcRecord& d);
 
 // False for the wrong type or length, status > 2, nbytes > 4, or status != OK with nbytes != 0.
 bool decodeElm(const Record& rec, ElmRecord& e);

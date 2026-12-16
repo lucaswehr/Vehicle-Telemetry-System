@@ -132,6 +132,37 @@ bool decodePerf(const Record& rec, PerfRecord& p) {
   return true;
 }
 
+static bool dtcValid(const DtcRecord& d) {
+  bool modeOk = (d.mode == 0x03 || d.mode == 0x07 || d.mode == 0x0A);
+  return modeOk && d.light <= DTC_LIGHT_UNKNOWN && d.count <= LOG_DTC_MAX_CODES;
+}
+
+size_t encodeDtc(const DtcRecord& d, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap) {
+  if (!dtcValid(d)) return 0;
+  uint8_t b[DTC_HEADER_BYTES + 2 * LOG_DTC_MAX_CODES];
+  b[0] = d.mode;
+  b[1] = d.light;
+  b[2] = d.count;
+  for (uint8_t i = 0; i < d.count; i++) {          // as the car sends them: first byte (A), then B
+    b[DTC_HEADER_BYTES + 2 * i]     = (uint8_t)(d.code[i] >> 8);
+    b[DTC_HEADER_BYTES + 2 * i + 1] = (uint8_t)(d.code[i] & 0xFF);
+  }
+  return encodeRecord(REC_DTC, seq, tMs, b, (uint8_t)(DTC_HEADER_BYTES + 2 * d.count), out, cap);
+}
+
+bool decodeDtc(const Record& rec, DtcRecord& d) {
+  if (rec.type != REC_DTC || rec.len < DTC_HEADER_BYTES) return false;
+  DtcRecord t = {};
+  t.mode  = rec.payload[0];
+  t.light = rec.payload[1];
+  t.count = rec.payload[2];
+  if (!dtcValid(t) || rec.len != DTC_HEADER_BYTES + 2 * t.count) return false;
+  for (uint8_t i = 0; i < t.count; i++)
+    t.code[i] = (uint16_t)((rec.payload[DTC_HEADER_BYTES + 2 * i] << 8) | rec.payload[DTC_HEADER_BYTES + 2 * i + 1]);
+  d = t;
+  return true;
+}
+
 const char* bootReasonName(uint8_t reason) {
   switch (reason) {
     case BOOT_POWERON:   return "power-on";

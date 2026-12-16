@@ -30,6 +30,7 @@ REC_ELM = 3
 REC_BOOT = 4
 REC_HEALTH = 5
 REC_PERF = 6
+REC_DTC = 7
 GPS_RX_BUFFER = 1024    # size of the firmware's GPS serial buffer (gps.h), to judge gps_rx_peak against
 HEALTH_FMT = "<6I"
 HEALTH_LEN = struct.calcsize(HEALTH_FMT)  # 24
@@ -37,6 +38,10 @@ HEALTH_KEYS = ("loop_us", "flush_us", "display_us", "dropped", "queue_drops", "f
 PERF_FMT = "<6I"
 PERF_LEN = struct.calcsize(PERF_FMT)  # 24
 PERF_KEYS = ("gps_us", "logger_us", "dash_us", "gps_rx_peak", "loop_stack_free", "elm_stack_free")
+DTC_HEAD_LEN = 3                                     # trouble code record: mode, light state, count; then 2 bytes per code
+DTC_MAX_CODES = 16
+DTC_MODES = {0x03: "stored", 0x07: "pending", 0x0A: "permanent"}
+DTC_LIGHTS = {0: "off", 1: "ON", 2: "unknown"}
 MIN_MOVING_MPH = 5.0  # below this, GPS speed/position noise dominates
 GPS_FMT = "<iiHhHBBI"
 GPS_LEN = struct.calcsize(GPS_FMT)  # 20
@@ -87,6 +92,12 @@ def obd_unit(pid):
     return OBD_PIDS[pid][1] if pid in OBD_PIDS else ""
 
 
+def dtc_text(code):
+    """0x0301 -> "P0301". The top two bits pick the system, the next two say generic or maker-specific."""
+    a, b = code >> 8, code & 0xFF
+    return "PCBU"[a >> 6] + str((a >> 4) & 3) + f"{a & 15:X}{b >> 4:X}{b & 15:X}"
+
+
 def rec_desc(r):
     """Short description of a record, for the stall list."""
     if "obd_status" in r:
@@ -99,6 +110,8 @@ def rec_desc(r):
         return "health"
     if "perf" in r:
         return "perf"
+    if "dtc" in r:
+        return "codes"
     return f"type {r['type']}"
 
 
@@ -134,7 +147,7 @@ def parse(data: bytes):
     """Walk the file. Returns (records, stats). Bad data costs one byte, then we resync."""
     stats = dict(version=None, header_ok=False, records=0, crc_failures=0,
                  bytes_skipped=0, unknown_types=0, seq_gaps=0, seq_missing=0,
-                 time_gaps=0, time_gap_ms=0, truncated_tail=0, bad_obd=0, gaps=[])
+                 time_gaps=0, time_gap_ms=0, truncated_tail=0, bad_obd=0, bad_dtc=0, gaps=[])
     if data[:4] != b"TLOG" or len(data) < 5:
         return [], stats
     stats["header_ok"] = True
@@ -211,6 +224,13 @@ def parse(data: bytes):
             rec.update(health=dict(zip(HEALTH_KEYS, struct.unpack(HEALTH_FMT, payload))))
         elif rtype == REC_PERF and length == PERF_LEN:
             rec.update(perf=dict(zip(PERF_KEYS, struct.unpack(PERF_FMT, payload))))
+        elif rtype == REC_DTC and length >= DTC_HEAD_LEN:
+            mode, light, count = payload[0], payload[1], payload[2]
+            if mode in DTC_MODES and light in DTC_LIGHTS and count <= DTC_MAX_CODES and length == DTC_HEAD_LEN + 2 * count:
+                codes = [struct.unpack_from(">H", payload, DTC_HEAD_LEN + 2 * k)[0] for k in range(count)]
+                rec.update(dtc=dict(mode=mode, light=light, codes=codes))
+            else:
+                stats["bad_dtc"] += 1          # CRC was fine but the contents make no sense
         else:
             stats["unknown_types"] += 1
         if gap_ms > 1000:
@@ -292,12 +312,21 @@ def summarize_perf(perf):
               f"OBD task {min(p['elm_stack_free'] for p in stacks)} B")
 
 
+def summarize_dtc(dtcs):
+    print(f"  trouble code reports: {len(dtcs)}")
+    for r in dtcs:
+        d = r["dtc"]
+        codes = ", ".join(dtc_text(c) for c in d["codes"]) or "none"
+        print(f"    {r['tms'] / 1000.0:9.1f} s  {DTC_MODES[d['mode']]:<9} light {DTC_LIGHTS[d['light']]:<7} codes: {codes}")
+
+
 def summarize(path, recs, st, show_gaps=False):
     gps = [r for r in recs if "status" in r]
     obd = [r for r in recs if "obd_status" in r]
     boots = [r for r in recs if "boot_reason" in r]
     health = [r for r in recs if "health" in r]
     perf = [r for r in recs if "perf" in r]
+    dtcs = [r for r in recs if "dtc" in r]
     print(path)
     if not st["header_ok"]:
         print("  NOT A TLOG FILE (bad header)")
@@ -326,10 +355,14 @@ def summarize(path, recs, st, show_gaps=False):
         print(f"  unknown record types: {st['unknown_types']}")
     if st["bad_obd"]:
         print(f"  OBD records with impossible contents: {st['bad_obd']}")
+    if st["bad_dtc"]:
+        print(f"  trouble code records with impossible contents: {st['bad_dtc']}")
     if health:
         summarize_health(health)
     if perf:
         summarize_perf(perf)
+    if dtcs:
+        summarize_dtc(dtcs)
     if obd:
         summarize_obd(obd)
         sup = supported_pids(obd)

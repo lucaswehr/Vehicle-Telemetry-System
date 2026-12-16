@@ -316,6 +316,91 @@ static void test_perf_decode_rejects_wrong_type_or_length() {
   TEST_ASSERT_FALSE(decodePerf(rec, d));
 }
 
+// ---- trouble code record ----
+void test_dtc_record_round_trip() {
+  DtcRecord d = {};
+  d.mode = 0x03; d.light = DTC_LIGHT_ON; d.count = 2; d.code[0] = 0x0133; d.code[1] = 0x0420;
+  uint8_t buf[LOG_MAX_RECORD];
+  size_t n = encodeDtc(d, 77, 123456, buf, sizeof buf);
+  TEST_ASSERT_EQUAL_UINT32(LOG_HEADER_BYTES + DTC_HEADER_BYTES + 4 + LOG_CRC_BYTES, n);
+  Record r; size_t used = 0;
+  TEST_ASSERT_TRUE(decodeRecord(buf, n, r, used) == DecodeResult::OK);
+  TEST_ASSERT_EQUAL_UINT32(n, used);
+  TEST_ASSERT_EQUAL_UINT8(REC_DTC, r.type);
+  TEST_ASSERT_EQUAL_UINT32(77, r.seq);
+  TEST_ASSERT_EQUAL_UINT32(123456, r.tMs);
+  DtcRecord o = {};
+  TEST_ASSERT_TRUE(decodeDtc(r, o));
+  TEST_ASSERT_EQUAL_UINT8(0x03, o.mode);
+  TEST_ASSERT_EQUAL_UINT8(DTC_LIGHT_ON, o.light);
+  TEST_ASSERT_EQUAL_UINT8(2, o.count);
+  TEST_ASSERT_EQUAL_HEX16(0x0133, o.code[0]);
+  TEST_ASSERT_EQUAL_HEX16(0x0420, o.code[1]);
+}
+void test_dtc_record_with_no_codes_is_valid() {
+  DtcRecord d = {};
+  d.mode = 0x07; d.light = DTC_LIGHT_OFF; d.count = 0;     // the car answered: nothing pending
+  uint8_t buf[LOG_MAX_RECORD];
+  size_t n = encodeDtc(d, 1, 2, buf, sizeof buf);
+  TEST_ASSERT_EQUAL_UINT32(LOG_HEADER_BYTES + DTC_HEADER_BYTES + LOG_CRC_BYTES, n);
+  Record r; size_t used = 0;
+  TEST_ASSERT_TRUE(decodeRecord(buf, n, r, used) == DecodeResult::OK);
+  DtcRecord o = {};
+  TEST_ASSERT_TRUE(decodeDtc(r, o));
+  TEST_ASSERT_EQUAL_UINT8(0, o.count);
+}
+void test_dtc_record_with_the_most_codes() {
+  DtcRecord d = {};
+  d.mode = 0x0A; d.light = DTC_LIGHT_UNKNOWN; d.count = LOG_DTC_MAX_CODES;
+  for (uint8_t i = 0; i < LOG_DTC_MAX_CODES; i++) d.code[i] = (uint16_t)(0x0300 + i);
+  uint8_t buf[LOG_MAX_RECORD];
+  size_t n = encodeDtc(d, 5, 6, buf, sizeof buf);
+  TEST_ASSERT_EQUAL_UINT32(LOG_HEADER_BYTES + DTC_HEADER_BYTES + 2 * LOG_DTC_MAX_CODES + LOG_CRC_BYTES, n);
+  TEST_ASSERT_TRUE(n <= LOG_MAX_RECORD);
+  TEST_ASSERT_EQUAL_UINT8(0x03, buf[LOG_HEADER_BYTES + DTC_HEADER_BYTES]);      // first code, high byte first
+  TEST_ASSERT_EQUAL_UINT8(0x00, buf[LOG_HEADER_BYTES + DTC_HEADER_BYTES + 1]);
+  Record r; size_t used = 0;
+  TEST_ASSERT_TRUE(decodeRecord(buf, n, r, used) == DecodeResult::OK);
+  DtcRecord o = {};
+  TEST_ASSERT_TRUE(decodeDtc(r, o));
+  TEST_ASSERT_EQUAL_UINT8(LOG_DTC_MAX_CODES, o.count);
+  TEST_ASSERT_EQUAL_HEX16(0x030F, o.code[15]);
+}
+void test_dtc_encode_rejects_bad_input() {
+  uint8_t buf[LOG_MAX_RECORD];
+  DtcRecord d = {};
+  d.mode = 0x03; d.light = DTC_LIGHT_ON; d.count = 1; d.code[0] = 0x0301;
+  TEST_ASSERT_TRUE(encodeDtc(d, 1, 1, buf, sizeof buf) > 0);
+  DtcRecord bad = d; bad.mode = 0x04;                        // clearing is not something we log
+  TEST_ASSERT_EQUAL_UINT32(0, encodeDtc(bad, 1, 1, buf, sizeof buf));
+  bad = d; bad.mode = 0x01;
+  TEST_ASSERT_EQUAL_UINT32(0, encodeDtc(bad, 1, 1, buf, sizeof buf));
+  bad = d; bad.light = 3;
+  TEST_ASSERT_EQUAL_UINT32(0, encodeDtc(bad, 1, 1, buf, sizeof buf));
+  bad = d; bad.count = LOG_DTC_MAX_CODES + 1;
+  TEST_ASSERT_EQUAL_UINT32(0, encodeDtc(bad, 1, 1, buf, sizeof buf));
+  TEST_ASSERT_EQUAL_UINT32(0, encodeDtc(d, 1, 1, buf, 10));   // no room
+}
+void test_dtc_decode_rejects_wrong_type_or_length() {
+  Record r = {};
+  r.type = REC_DTC; r.len = 7;
+  r.payload[0] = 0x03; r.payload[1] = 0; r.payload[2] = 2;    // count 2 needs 7 bytes: this one is fine
+  DtcRecord o = {};
+  TEST_ASSERT_TRUE(decodeDtc(r, o));
+  r.len = 6;                                                 // one byte short
+  TEST_ASSERT_FALSE(decodeDtc(r, o));
+  r.len = 8;                                                 // one byte too long
+  TEST_ASSERT_FALSE(decodeDtc(r, o));
+  r.len = 2;                                                 // shorter than the header
+  TEST_ASSERT_FALSE(decodeDtc(r, o));
+  r.len = 7; r.type = REC_PERF;                              // wrong type
+  TEST_ASSERT_FALSE(decodeDtc(r, o));
+  r.type = REC_DTC; r.payload[2] = LOG_DTC_MAX_CODES + 1; r.len = (uint8_t)(DTC_HEADER_BYTES + 2 * (LOG_DTC_MAX_CODES + 1));
+  TEST_ASSERT_FALSE(decodeDtc(r, o));                        // count above the limit
+  r.payload[2] = 2; r.len = 7; r.payload[0] = 0x04;
+  TEST_ASSERT_FALSE(decodeDtc(r, o));                        // mode not offered
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_crc_known_vector);
@@ -344,5 +429,10 @@ int main() {
   RUN_TEST(test_health_decode_rejects_wrong_type_or_length);
   RUN_TEST(test_perf_record_round_trip);
   RUN_TEST(test_perf_decode_rejects_wrong_type_or_length);
+  RUN_TEST(test_dtc_record_round_trip);
+  RUN_TEST(test_dtc_record_with_no_codes_is_valid);
+  RUN_TEST(test_dtc_record_with_the_most_codes);
+  RUN_TEST(test_dtc_encode_rejects_bad_input);
+  RUN_TEST(test_dtc_decode_rejects_wrong_type_or_length);
   return UNITY_END();
 }
