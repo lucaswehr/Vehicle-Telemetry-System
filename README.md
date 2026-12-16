@@ -25,7 +25,7 @@ Rule for this README: a feature is only marked done once it works, and every pha
 | 5. Events and trip data | Partly done | Pre-roll buffer, trip start trigger, fuel estimate. IMU events to do. |
 | 6. Fault handling | Partly done | Task watchdog, reset reason, SD removal tested. More fault tests to do. |
 | 7. Replay mode | To do | Not started. |
-| 8. ELM327 engine data | Done (core) | Live OBD-II readings with reconnect. Check engine light and trouble codes are read, logged and shown on a CODES page: written and unit-tested, not yet verified in the car. Clearing codes and extra readings to do. |
+| 8. ELM327 engine data | Done (core) | Live OBD-II readings with reconnect. Check engine light and trouble codes are read, logged and shown on a CODES page, with a freeze frame (the engine's readings when a code was stored) logged: written and unit-tested, not yet verified in the car. Clearing codes and extra readings to do. |
 | 9. Display | Done (core) | Five pages, touch navigation. Auto-dim to do. |
 | 10. Power and parked-drain alarm | To do | Not started. |
 | 11. Install and final testing | In progress | Real drives logged. More trips needed. |
@@ -34,7 +34,7 @@ Rule for this README: a feature is only marked done once it works, and every pha
 
 ## What works today
 
-**Logging.** Every record goes into a binary log on the SD card: header, sequence number, timestamp, payload, and CRC-16. Record types are GPS, OBD-II readings, boot (with reset reason), health, a once-a-second performance record, and trouble-code reports (the check engine light plus the stored and pending codes, written at the start of each trip and whenever they change). A pre-roll ring buffer keeps the moments before a trip starts, and a trip file only opens when the GPS has a fix and the car is moving over 5 mph. Data is written in 512-byte blocks flushed once a second, so a power cut loses seconds, not a trip. The SD card handling has explicit states (unmounted, armed, logging, full) with retry backoff and automatic cleanup of the oldest trips when space runs low.
+**Logging.** Every record goes into a binary log on the SD card: header, sequence number, timestamp, payload, and CRC-16. Record types are GPS, OBD-II readings, boot (with reset reason), health, a once-a-second performance record, trouble-code reports (the check engine light plus the stored and pending codes, written at the start of each trip and whenever they change), and freeze frames (what the engine was doing when a stored code was set, read once per new code). A pre-roll ring buffer keeps the moments before a trip starts, and a trip file only opens when the GPS has a fix and the car is moving over 5 mph. Data is written in 512-byte blocks flushed once a second, so a power cut loses seconds, not a trip. The SD card handling has explicit states (unmounted, armed, logging, full) with retry backoff and automatic cleanup of the oldest trips when space runs low.
 
 **Engine data.** The ELM327 connects over Classic Bluetooth in its own FreeRTOS task. It reads coolant temperature, RPM, speed, engine load, fuel trims, manifold pressure, intake air temperature, throttle, airflow (MAF), and battery voltage, reconnects with backoff, and detects when the car is switched off. It also reads the check engine light every 10 seconds and the stored and pending trouble codes at key-on and whenever the light or the car's code count changes. A failed read is never treated as "no codes". This part passes its unit tests but has not been verified on the Taurus yet.
 
@@ -42,7 +42,7 @@ Rule for this README: a feature is only marked done once it works, and every pha
 
 **Tools.** `firmware/Car-Monitor/tools/read_trip.py` parses a trip, checks every CRC and sequence number, and reports the performance records. `trip_viewer.html` is a browser viewer for the same logs, including a trouble-code card.
 
-**Testing.** The logic lives in small libraries under `lib/` with no hardware dependencies, covered by 16 Unity test suites that run on the PC (`pio test -e native`). GitHub Actions runs those tests and builds the firmware on every push.
+**Testing.** The logic lives in small libraries under `lib/` with no hardware dependencies, covered by 17 Unity test suites that run on the PC (`pio test -e native`). GitHub Actions runs those tests and builds the firmware on every push.
 
 ## Measured results
 
@@ -124,12 +124,11 @@ The phases below are not finished, so their original goals are kept. Parts that 
 
 ### Finish Phase 8: Check the code reading, clearing codes, extra PIDs
 
-- Check the code reading on the real car and fix whatever the Taurus answers differently from my test data.
+- Check the code reading and the freeze frame on the real car and fix whatever the Taurus answers differently from my test data.
 - Clear codes (mode 04) only behind a long-press confirmation, and log the codes before erasing them.
-- Add a freeze frame (mode 02) to record what the engine was doing when a code was set.
 - Add the remaining useful readings the Taurus supports (fuel system status, O2 sensor voltages, timing advance).
 
-**Done when:** A real check engine light or pending code shows up on the dashboard and in a trip file, and the extra readings are logged.
+**Done when:** A real check engine light or pending code shows up on the dashboard and in a trip file (with its freeze frame, if the car supports one), and the extra readings are logged.
 
 ### Finish Phase 9: Display
 
