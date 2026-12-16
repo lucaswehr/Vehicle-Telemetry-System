@@ -28,6 +28,12 @@ struct ElmDtcItem {
   DtcReport rep;
 };
 
+// A freeze frame (what the engine was doing when a stored code was set) that the logger should write.
+struct ElmFreezeItem {
+  uint32_t     tMs;
+  FreezeRecord rec;
+};
+
 // What the car last said about the check engine light and its codes, for the screen. Nothing is shown as
 // "none" until the car has actually answered: the *Known flags stay false after a failed or missing answer.
 struct ElmDtcState {
@@ -44,6 +50,7 @@ struct ElmDtcState {
 void     elmStart();                          // creates the task; call once from setup()
 void     elmGetSnapshot(ElmSnapshot& out);    // thread-safe copy
 bool     elmPopLog(ElmLogItem& out);          // next reading for the log; false when none are waiting
+bool     elmPopFreeze(ElmFreezeItem& out);    // next freeze frame for the log; false when none are waiting
 bool     elmPopDtc(ElmDtcItem& out);          // next code report for the log; false when none are waiting
 void     elmGetDtcState(ElmDtcState& out);    // thread-safe copy
 uint32_t elmQueueDrops();

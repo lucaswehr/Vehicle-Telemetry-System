@@ -401,6 +401,89 @@ void test_dtc_decode_rejects_wrong_type_or_length() {
   TEST_ASSERT_FALSE(decodeDtc(r, o));                        // mode not offered
 }
 
+// ---- freeze frame ----
+static FreezeRecord sampleFreeze() {
+  FreezeRecord f = {};
+  f.code = 0x0420;
+  f.count = 3;
+  f.item[0] = {0x05, 1, {0x7B, 0}};              // coolant: 123 - 40 = 83 C
+  f.item[1] = {0x0C, 2, {0x1A, 0xF8}};           // rpm
+  f.item[2] = {0x0D, 1, {0x00, 0}};              // speed 0
+  return f;
+}
+
+static void test_freeze_round_trip() {
+  FreezeRecord in = sampleFreeze(), out = {};
+  uint8_t buf[LOG_MAX_RECORD];
+  size_t n = encodeFreeze(in, 77, 123456, buf, sizeof buf);
+  TEST_ASSERT_TRUE(n > 0);
+  Record rec; size_t used = 0;
+  TEST_ASSERT_TRUE(decodeRecord(buf, n, rec, used) == DecodeResult::OK);
+  TEST_ASSERT_EQUAL_UINT8(REC_FREEZE, rec.type);
+  TEST_ASSERT_EQUAL_UINT32(77, rec.seq);
+  TEST_ASSERT_TRUE(decodeFreeze(rec, out));
+  TEST_ASSERT_EQUAL_HEX16(0x0420, out.code);
+  TEST_ASSERT_EQUAL_UINT8(3, out.count);
+  TEST_ASSERT_EQUAL_UINT8(0x0C, out.item[1].pid);
+  TEST_ASSERT_EQUAL_UINT8(2, out.item[1].n);
+  TEST_ASSERT_EQUAL_HEX8(0xF8, out.item[1].raw[1]);
+  TEST_ASSERT_EQUAL_UINT8(1, out.item[2].n);
+}
+
+static void test_freeze_no_items_still_records_the_code() {
+  FreezeRecord in = {};
+  in.code = 0x0133;
+  uint8_t buf[LOG_MAX_RECORD];
+  size_t n = encodeFreeze(in, 1, 1, buf, sizeof buf);
+  TEST_ASSERT_EQUAL_UINT32(LOG_HEADER_BYTES + FREEZE_HEADER_BYTES + LOG_CRC_BYTES, n);
+  Record rec; size_t used = 0; FreezeRecord out = {};
+  TEST_ASSERT_TRUE(decodeRecord(buf, n, rec, used) == DecodeResult::OK);
+  TEST_ASSERT_TRUE(decodeFreeze(rec, out));
+  TEST_ASSERT_EQUAL_UINT8(0, out.count);
+}
+
+static void test_freeze_encode_rejects_bad_input() {
+  uint8_t buf[LOG_MAX_RECORD];
+  FreezeRecord f = sampleFreeze();
+  f.count = FREEZE_MAX_ITEMS + 1;
+  TEST_ASSERT_EQUAL_UINT32(0, encodeFreeze(f, 1, 1, buf, sizeof buf));
+  f = sampleFreeze(); f.item[1].n = 3;                          // too many data bytes
+  TEST_ASSERT_EQUAL_UINT32(0, encodeFreeze(f, 1, 1, buf, sizeof buf));
+  f = sampleFreeze(); f.item[0].n = 0;                          // an item with no data
+  TEST_ASSERT_EQUAL_UINT32(0, encodeFreeze(f, 1, 1, buf, sizeof buf));
+  f = sampleFreeze();
+  TEST_ASSERT_EQUAL_UINT32(0, encodeFreeze(f, 1, 1, buf, 10));  // no room
+}
+
+static void test_freeze_decode_rejects_inconsistent_records() {
+  FreezeRecord f = sampleFreeze(), out = {};
+  uint8_t buf[LOG_MAX_RECORD];
+  size_t n = encodeFreeze(f, 1, 1, buf, sizeof buf);
+  Record rec; size_t used = 0;
+  TEST_ASSERT_TRUE(decodeRecord(buf, n, rec, used) == DecodeResult::OK);
+  Record bad = rec; bad.len = rec.len - 1;                      // a byte short
+  TEST_ASSERT_FALSE(decodeFreeze(bad, out));
+  bad = rec; bad.payload[bad.len] = 0; bad.len = rec.len + 1;   // a stray byte at the end
+  TEST_ASSERT_FALSE(decodeFreeze(bad, out));
+  bad = rec; bad.payload[2] = FREEZE_MAX_ITEMS + 1;             // claims too many items
+  TEST_ASSERT_FALSE(decodeFreeze(bad, out));
+  bad = rec; bad.payload[4] = 3;                                // first item claims 3 data bytes
+  TEST_ASSERT_FALSE(decodeFreeze(bad, out));
+  bad = rec; bad.type = REC_DTC;
+  TEST_ASSERT_FALSE(decodeFreeze(bad, out));
+}
+
+static void test_freeze_largest_record_fits_the_pre_roll_slot_and_payload_limit() {
+  FreezeRecord f = {};
+  f.count = FREEZE_MAX_ITEMS;
+  for (uint8_t i = 0; i < f.count; i++) f.item[i] = {(uint8_t)(0x04 + i), 2, {0xFF, 0xFF}};
+  uint8_t buf[LOG_MAX_RECORD];
+  size_t n = encodeFreeze(f, 1, 1, buf, sizeof buf);
+  TEST_ASSERT_TRUE(n > 0);
+  TEST_ASSERT_TRUE(n <= LOG_MAX_RECORD);
+}
+
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_crc_known_vector);
@@ -434,5 +517,10 @@ int main() {
   RUN_TEST(test_dtc_record_with_the_most_codes);
   RUN_TEST(test_dtc_encode_rejects_bad_input);
   RUN_TEST(test_dtc_decode_rejects_wrong_type_or_length);
+  RUN_TEST(test_freeze_round_trip);
+  RUN_TEST(test_freeze_no_items_still_records_the_code);
+  RUN_TEST(test_freeze_encode_rejects_bad_input);
+  RUN_TEST(test_freeze_decode_rejects_inconsistent_records);
+  RUN_TEST(test_freeze_largest_record_fits_the_pre_roll_slot_and_payload_limit);
   return UNITY_END();
 }

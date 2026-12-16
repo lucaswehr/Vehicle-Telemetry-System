@@ -59,6 +59,11 @@ constexpr uint8_t PID_MONITOR_STATUS = 0x01;
 // "light off, no codes". If several modules answer, the first answer is used.
 ElmStatus elmParseMil(const char* raw, bool& lightOn, uint8_t& codeCount);
 
+// General form used for freeze frames (mode 02): finds the answer to "<mode><pid>" (or "<mode><pid>00" when hasFrame:
+// frame 0) and returns exactly `need` (1..4) data bytes as the car sent them. Same tolerance and same rule as the
+// functions above: on any status but OK `out` is left untouched. Only modes 01 and 02 are accepted.
+ElmStatus elmParseModeData(const char* raw, uint8_t mode, uint8_t pid, bool hasFrame, uint8_t need, uint8_t* out);
+
 const char* elmStatusName(ElmStatus s);
 
 // Builds the request text for a mode 01 PID, for example PID 0x0C gives "010C" (without the carriage

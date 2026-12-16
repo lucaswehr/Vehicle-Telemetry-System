@@ -30,6 +30,11 @@ void loggerLogPerf(const PerfRecord& p, uint32_t tMs);
 // file exists. If a file is open it is also written now, so changes during the drive are recorded when they happen.
 void loggerLogDtc(const DtcRecord& d, uint32_t tMs);
 
+// A freeze frame: the engine's readings when the car stored a code. Kept in memory and written near the start of
+// every trip file (like the code reports), and written now if a file is open. A new stored-code report clears the
+// kept one first, so a frame for codes that are gone is never written into a later trip.
+void loggerLogFreeze(const FreezeRecord& f, uint32_t tMs);
+
 SdState  loggerState();
 uint32_t loggerRecords();                // records written into the log (or buffered for it)
 uint32_t loggerDropped();                // records lost because the card was unavailable or a write failed

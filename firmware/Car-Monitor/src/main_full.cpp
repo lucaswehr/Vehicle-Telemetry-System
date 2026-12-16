@@ -187,6 +187,9 @@ void loop() {
     loggerLogDtc(d, dtcItem.tMs);
   }
 
+  ElmFreezeItem freezeItem;                            // freeze frame for a stored code (logging only)
+  while (elmPopFreeze(freezeItem)) loggerLogFreeze(freezeItem.rec, freezeItem.tMs);
+
   static bool probeHandedOver = false;                 // the car's supported-PID answers, once the probe is done
   if (!probeHandedOver && elmProbeCount() > 0) {
     ElmRecord pr[4];

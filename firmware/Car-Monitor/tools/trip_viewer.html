@@ -239,7 +239,7 @@ tr:last-child td { border-bottom: 0; }
 </div>
 <script>
 // ---- TLOG parser: a port of tools/read_trip.py ------------------------------------------------------------
-const TLOG = { MAGIC: 0xA5, HEADER: 11, MAX_PAYLOAD: 64, GPS_LEN: 20, ELM_LEN: 7, BOOT_LEN: 1, HEALTH_LEN: 24, PERF_LEN: 24, DTC_HEAD: 3, DTC_MAX: 16 };
+const TLOG = { MAGIC: 0xA5, HEADER: 11, MAX_PAYLOAD: 64, GPS_LEN: 20, ELM_LEN: 7, BOOT_LEN: 1, HEALTH_LEN: 24, PERF_LEN: 24, DTC_HEAD: 3, DTC_MAX: 16, FREEZE_HEAD: 3, FREEZE_MAX: 10 };
 const MIN_MOVING_MPH = 5.0;
 const PID_ADAPTER_VOLTAGE = 0xF0;
 const SUPPORT_PIDS = [0x00, 0x20, 0x40, 0x60];
@@ -249,6 +249,23 @@ const BOOT_REASONS = { 0: 'unknown', 1: 'power-on', 2: 'reset button', 3: 'softw
 // Trouble codes (record type 7). Mirrors lib/dtc: DTC_INFO is generated from the table in dtc.cpp and must be kept in step with it.
 const DTC_MODES = { 3: 'stored', 7: 'pending', 10: 'permanent' };
 const DTC_LIGHTS = { 0: 'off', 1: 'ON', 2: 'unknown' };
+// Freeze frame (record type 8): the engine's readings when the car stored a code. Mirrors lib/freeze and logfmt.h.
+const FUEL_SYSTEM_STATUS = { 1: 'open loop (engine cold)', 2: 'closed loop', 4: 'open loop (load or deceleration)',
+  8: 'open loop (fault)', 16: 'closed loop (sensor fault)' };
+// One freeze frame reading in the units chosen on the page. PID 03 (fuel system) is words; unknown PIDs show raw bytes.
+function freezeReading(pid, raw) {
+  if (pid === 0x03) return { name: 'Fuel system', value: FUEL_SYSTEM_STATUS[raw[0]] || ('status ' + raw[0].toString(16).toUpperCase()), unit: '' };
+  const def = OBD_PIDS[pid];
+  if (!def || raw.length < def.need) return { name: 'PID ' + pid.toString(16).toUpperCase().padStart(2, '0'), value: raw.map(b => b.toString(16).padStart(2, '0')).join(' ').toUpperCase(), unit: '' };
+  let v = def.fn(raw), unit = def.unit;
+  if (pid === 0x0D) { v = conv.speedFromKmh(v); unit = unitLabel().speed; }
+  else if (pid === 0x05 || pid === 0x0F) { v = conv.temp(v); unit = unitLabel().temp; }
+  return { name: def.name, value: fmt(v, 1), unit };
+}
+
+// Time into the trip; codes and snapshots are usually read at key-on, before the trip file starts.
+function tripTime(tms, D) { const s = (tms - D.tMin) / 1000; return s < 0 ? 'before trip start' : fmtDur(s); }
+
 function dtcText(code) {                      // 0x0301 -> 'P0301'
   const a = code >> 8, b = code & 255, h = (n) => n.toString(16).toUpperCase();
   return 'PCBU'[a >> 6] + ((a >> 4) & 3) + h(a & 15) + h(b >> 4) + h(b & 15);
@@ -343,8 +360,8 @@ function haversineM(lat1, lon1, lat2, lon2) {
 function parseTrip(buf) {
   const d = new Uint8Array(buf), dv = new DataView(buf), n = d.length;
   const st = { version: null, headerOk: false, records: 0, crcFailures: 0, bytesSkipped: 0, unknownTypes: 0,
-    seqGaps: 0, seqMissing: 0, timeGaps: 0, timeGapMs: 0, truncatedTail: 0, badObd: 0, badDtc: 0, gaps: [] };
-  const out = { gps: [], obd: [], boots: [], health: [], perf: [], dtc: [], stats: st, bytes: n };
+    seqGaps: 0, seqMissing: 0, timeGaps: 0, timeGapMs: 0, truncatedTail: 0, badObd: 0, badDtc: 0, badFreeze: 0, gaps: [] };
+  const out = { gps: [], obd: [], boots: [], health: [], perf: [], dtc: [], freeze: [], stats: st, bytes: n };
   if (n < 5 || d[0] !== 0x54 || d[1] !== 0x4C || d[2] !== 0x4F || d[3] !== 0x47) return out;
   st.headerOk = true; st.version = d[4];
 
@@ -372,7 +389,8 @@ function parseTrip(buf) {
     let desc = 'type ' + type;
     // The boot record and the supported-PID answers are written when the file is opened but stamped with the time they
     // happened (the answers can be minutes older than the trip). They are not part of the live timeline.
-    let atOpen = type === 4 || (type === 3 && len === TLOG.ELM_LEN && SUPPORT_PIDS.includes(d[p]));
+    // Trouble-code and freeze-frame records are the same: written at open, stamped with when the car answered.
+    let atOpen = type === 4 || type === 7 || type === 8 || (type === 3 && len === TLOG.ELM_LEN && SUPPORT_PIDS.includes(d[p]));
     if (type === 1 && len === TLOG.GPS_LEN) {
       desc = 'GPS';
       out.gps.push({
@@ -412,6 +430,21 @@ function parseTrip(buf) {
       } else {
         st.badDtc++;
       }
+    } else if (type === 8 && len >= TLOG.FREEZE_HEAD) {
+      desc = 'freeze frame';
+      const code = dv.getUint16(p, false), count = d[p + 2];
+      const items = [];
+      let q = TLOG.FREEZE_HEAD, ok = count <= TLOG.FREEZE_MAX;
+      for (let k = 0; ok && k < count; k++) {
+        if (q + 2 > len) { ok = false; break; }
+        const pid = d[p + q], nb = d[p + q + 1];
+        q += 2;
+        if (nb < 1 || nb > 2 || q + nb > len) { ok = false; break; }
+        items.push({ pid, raw: Array.from(d.subarray(p + q, p + q + nb)) });
+        q += nb;
+      }
+      if (ok && q === len) out.freeze.push({ seq, tms, code, items });
+      else st.badFreeze++;
     } else {
       st.unknownTypes++;
     }
@@ -695,7 +728,7 @@ function renderTrip() {
   buildSeries();                       // the tiles below use the fuel figures it works out
   // integrity strip
   const strip = $('integrity'); strip.className = 'integrity'; strip.textContent = '';
-  const bad = s.crcFailures > 0, warn = s.seqMissing > 0 || s.truncatedTail > 0 || s.unknownTypes > 0 || s.badObd > 0 || s.badDtc > 0;
+  const bad = s.crcFailures > 0, warn = s.seqMissing > 0 || s.truncatedTail > 0 || s.unknownTypes > 0 || s.badObd > 0 || s.badDtc > 0 || s.badFreeze > 0;
   strip.classList.add(bad ? 'bad' : warn ? 'warn' : 'good');
   strip.append(el('span', 'dot'));
   const parts = [`${fmt(s.records)} records`, `${s.crcFailures} CRC failures`, `${s.seqMissing} missing`];
@@ -1165,7 +1198,8 @@ function renderIntegrity() {
     ['Missing records', fmt(s.seqMissing)], ['Sequence breaks', fmt(s.seqGaps)],
     ['Cut-off last record', s.truncatedTail ? `${s.truncatedTail} bytes (power cut mid-write)` : 'none'],
     ['Unknown record types', fmt(s.unknownTypes)], ['OBD records with impossible contents', fmt(s.badObd)],
-    ['Trouble code records with impossible contents', fmt(s.badDtc)]])));
+    ['Trouble code records with impossible contents', fmt(s.badDtc)],
+    ['Freeze frame records with impossible contents', fmt(s.badFreeze)]])));
   const b = t.p.boots[0];
   const sup = D.supported;
   const supBox = el('div');
@@ -1232,11 +1266,31 @@ function renderIntegrity() {
     const body = el('tbody');
     for (const r of t.p.dtc) {
       const codes = r.codes.length ? r.codes.map(c => dtcText(c) + (DTC_INFO[c] ? ' ' + DTC_INFO[c] : '')).join('; ') : 'none (the car answered: no codes)';
-      body.append(row(fmtDur((r.tms - D.tMin) / 1000), { txt: 1, text: DTC_MODES[r.mode] }, { txt: 1, text: DTC_LIGHTS[r.light] }, { txt: 1, text: codes }));
+      body.append(row(tripTime(r.tms, D), { txt: 1, text: DTC_MODES[r.mode] }, { txt: 1, text: DTC_LIGHTS[r.light] }, { txt: 1, text: codes }));
     }
     tb.append(body); tw.append(tb); dc.append(tw);
     dc.append(el('p', 'muted', 'A code says what the car noticed, not which part failed. Treat it as the first clue.'));
     box.append(dc);
+  }
+
+  // freeze frames: what the engine was doing when the car stored a code (newer trip files only)
+  if (t.p.freeze && t.p.freeze.length) {
+    const fc = el('div', 'card'); fc.append(el('h3', '', `Freeze frames (${t.p.freeze.length})`));
+    const tw = el('div', 'table-wrap'), tb = el('table'), th = el('thead'), hr = el('tr');
+    ['Snapshot', 'Reading', 'Value', 'Unit'].forEach((c, i) => hr.append(el('th', i === 2 ? '' : 'txt', c)));
+    th.append(hr); tb.append(th);
+    const body = el('tbody');
+    for (const f of t.p.freeze) {
+      const label = `${tripTime(f.tms, D)} - ` + (f.code ? dtcText(f.code) + (DTC_INFO[f.code] ? ' ' + DTC_INFO[f.code] : '') : 'code not reported');
+      if (!f.items.length) body.append(row({ txt: 1, text: label }, { txt: 1, text: 'no readings answered' }, '--', { txt: 1, text: '' }));
+      f.items.forEach((it, k) => {
+        const r = freezeReading(it.pid, it.raw);
+        body.append(row({ txt: 1, text: k === 0 ? label : '' }, { txt: 1, text: r.name }, r.value, { txt: 1, text: r.unit }));
+      });
+    }
+    tb.append(body); tw.append(tb); fc.append(tw);
+    fc.append(el('p', 'muted', 'The car saves one snapshot when it stores a code. A reading it did not answer is left out, not shown as zero.'));
+    box.append(fc);
   }
 
   // signal table

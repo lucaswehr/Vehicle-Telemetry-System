@@ -46,6 +46,9 @@ static uint8_t   probeN = 0;
 static DtcRecord dtcLast[2];                  // latest code report per kind: [0] stored, [1] pending
 static uint32_t  dtcLastT[2];
 static bool      dtcHave[2] = {false, false};
+static FreezeRecord freezeLast;                // latest freeze frame, written at the start of each trip file
+static uint32_t     freezeLastT = 0;
+static bool         freezeHave = false;
 static PreRoll  preroll;                     // the last few seconds, kept while no file is open
 static uint8_t  bootReason = BOOT_UNKNOWN;   // why the board restarted (see loggerSetBootReason)
 static bool     bootPending = false;         // not yet written to a trip file
@@ -225,6 +228,17 @@ static bool openTripFile(const GpsFix& fix) {
     pendingRecs++;
     records++;
   }
+  if (freezeHave) {
+    uint8_t rec[LOG_MAX_RECORD];
+    size_t n = encodeFreeze(freezeLast, seq++, freezeLastT, rec, sizeof rec);
+    if (n) {
+      if (used + n > sizeof buf && !flushBuf()) return false;
+      memcpy(buf + used, rec, n);
+      used += n;
+      pendingRecs++;
+      records++;
+    }
+  }
   if (!flushBuf()) return false;
   preRollClear(preroll);
   Serial.printf("logging to %s\n", path);
@@ -372,9 +386,21 @@ void loggerLogDtc(const DtcRecord& d, uint32_t tMs) {
   dtcLast[i] = d;
   dtcLastT[i] = tMs;
   dtcHave[i] = true;
+  if (d.mode == DTC_MODE_STORED) freezeHave = false;    // the snapshot, if there is one, follows this report
   if (health.state != SdState::LOGGING) return;
   uint8_t rec[LOG_MAX_RECORD];
   size_t n = encodeDtc(d, seq++, tMs, rec, sizeof rec);
+  if (n) appendLive(rec, n);
+}
+
+// A freeze frame. Kept for the next trip file, and written now if a file is already open.
+void loggerLogFreeze(const FreezeRecord& f, uint32_t tMs) {
+  freezeLast = f;
+  freezeLastT = tMs;
+  freezeHave = true;
+  if (health.state != SdState::LOGGING) return;
+  uint8_t rec[LOG_MAX_RECORD];
+  size_t n = encodeFreeze(f, seq++, tMs, rec, sizeof rec);
   if (n) appendLive(rec, n);
 }
 

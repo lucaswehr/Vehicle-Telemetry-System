@@ -26,7 +26,7 @@ constexpr uint8_t ELM_STATUS_ERROR      = 2;      // adapter/bus error, bad repl
 // Pseudo-PID for the adapter's own battery voltage (ATRV): millivolts, big-endian, in raw[0..1].
 constexpr uint8_t ELM_PID_ADAPTER_VOLTAGE = 0xF0;
 
-enum RecordType : uint8_t { REC_GPS = 1, REC_IMU = 2, REC_ELM = 3, REC_BOOT = 4, REC_HEALTH = 5, REC_PERF = 6, REC_DTC = 7 };
+enum RecordType : uint8_t { REC_GPS = 1, REC_IMU = 2, REC_ELM = 3, REC_BOOT = 4, REC_HEALTH = 5, REC_PERF = 6, REC_DTC = 7, REC_FREEZE = 8 };
 
 // Why the board last restarted. The numbers are the ESP32's own esp_reset_reason_t values, stored as they come.
 constexpr uint8_t BOOT_UNKNOWN   = 0;
@@ -104,6 +104,27 @@ struct DtcRecord {
   uint16_t code[LOG_DTC_MAX_CODES];
 };
 
+// Freeze frame: what the engine was doing when the car stored a trouble code (OBD mode 02, frame 0). The car keeps
+// one snapshot; it is read once per new stored code. `code` is the trouble code the snapshot belongs to, as the two
+// bytes the car sent (0 = the car did not say). Each item is one reading as the car sent it: a PID and its 1 or 2
+// data bytes, kept raw like ELM records and converted by the tools. Only readings the car answered are included, so
+// a missing PID is simply absent, never a made-up 0.
+constexpr size_t  FREEZE_HEADER_BYTES = 3;        // code (2, big-endian), item count
+constexpr uint8_t FREEZE_MAX_ITEMS    = 10;       // largest record: 3 + 10 * (2 + 2) = 43 bytes
+constexpr uint8_t FREEZE_ITEM_MAX     = 2;        // data bytes per reading
+
+struct FreezeItem {
+  uint8_t pid;
+  uint8_t n;                                      // 1 or 2
+  uint8_t raw[FREEZE_ITEM_MAX];
+};
+
+struct FreezeRecord {
+  uint16_t   code;
+  uint8_t    count;                               // 0..FREEZE_MAX_ITEMS
+  FreezeItem item[FREEZE_MAX_ITEMS];
+};
+
 struct Record {
   uint8_t  type;
   uint32_t seq;
@@ -153,6 +174,12 @@ bool decodePerf(const Record& rec, PerfRecord& p);   // false for the wrong type
 // match the count, or any of those invalid values.
 size_t encodeDtc(const DtcRecord& d, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap);
 bool decodeDtc(const Record& rec, DtcRecord& d);
+
+// Variable length: FREEZE_HEADER_BYTES + (2 + n) per item. Encode returns 0 for more than FREEZE_MAX_ITEMS items,
+// an item with n outside 1..2, or no room. Decode returns false for the wrong type, or a length that does not
+// match the items it describes (nothing left over, nothing missing).
+size_t encodeFreeze(const FreezeRecord& f, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap);
+bool decodeFreeze(const Record& rec, FreezeRecord& f);
 
 // False for the wrong type or length, status > 2, nbytes > 4, or status != OK with nbytes != 0.
 bool decodeElm(const Record& rec, ElmRecord& e);
