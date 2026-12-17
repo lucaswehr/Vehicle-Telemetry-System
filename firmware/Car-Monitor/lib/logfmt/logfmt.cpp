@@ -132,6 +132,76 @@ bool decodePerf(const Record& rec, PerfRecord& p) {
   return true;
 }
 
+static bool dtcValid(const DtcRecord& d) {
+  bool modeOk = (d.mode == 0x03 || d.mode == 0x07 || d.mode == 0x0A);
+  return modeOk && d.light <= DTC_LIGHT_UNKNOWN && d.count <= LOG_DTC_MAX_CODES;
+}
+
+size_t encodeFreeze(const FreezeRecord& f, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap) {
+  if (f.count > FREEZE_MAX_ITEMS) return 0;
+  uint8_t b[FREEZE_HEADER_BYTES + FREEZE_MAX_ITEMS * (2 + FREEZE_ITEM_MAX)];
+  size_t n = 0;
+  b[n++] = (uint8_t)(f.code >> 8);
+  b[n++] = (uint8_t)(f.code & 0xFF);
+  b[n++] = f.count;
+  for (uint8_t i = 0; i < f.count; i++) {
+    const FreezeItem& it = f.item[i];
+    if (it.n < 1 || it.n > FREEZE_ITEM_MAX) return 0;
+    b[n++] = it.pid;
+    b[n++] = it.n;
+    for (uint8_t k = 0; k < it.n; k++) b[n++] = it.raw[k];
+  }
+  return encodeRecord(REC_FREEZE, seq, tMs, b, (uint8_t)n, out, cap);
+}
+
+bool decodeFreeze(const Record& rec, FreezeRecord& f) {
+  if (rec.type != REC_FREEZE || rec.len < FREEZE_HEADER_BYTES) return false;
+  FreezeRecord t = {};
+  t.code  = (uint16_t)((rec.payload[0] << 8) | rec.payload[1]);
+  t.count = rec.payload[2];
+  if (t.count > FREEZE_MAX_ITEMS) return false;
+  size_t pos = FREEZE_HEADER_BYTES;
+  for (uint8_t i = 0; i < t.count; i++) {
+    if (pos + 2 > rec.len) return false;
+    FreezeItem& it = t.item[i];
+    it.pid = rec.payload[pos];
+    it.n   = rec.payload[pos + 1];
+    pos += 2;
+    if (it.n < 1 || it.n > FREEZE_ITEM_MAX || pos + it.n > rec.len) return false;
+    for (uint8_t k = 0; k < it.n; k++) it.raw[k] = rec.payload[pos + k];
+    pos += it.n;
+  }
+  if (pos != rec.len) return false;                 // leftover bytes: the record does not describe itself
+  f = t;
+  return true;
+}
+
+size_t encodeDtc(const DtcRecord& d, uint32_t seq, uint32_t tMs, uint8_t* out, size_t cap) {
+  if (!dtcValid(d)) return 0;
+  uint8_t b[DTC_HEADER_BYTES + 2 * LOG_DTC_MAX_CODES];
+  b[0] = d.mode;
+  b[1] = d.light;
+  b[2] = d.count;
+  for (uint8_t i = 0; i < d.count; i++) {          // as the car sends them: first byte (A), then B
+    b[DTC_HEADER_BYTES + 2 * i]     = (uint8_t)(d.code[i] >> 8);
+    b[DTC_HEADER_BYTES + 2 * i + 1] = (uint8_t)(d.code[i] & 0xFF);
+  }
+  return encodeRecord(REC_DTC, seq, tMs, b, (uint8_t)(DTC_HEADER_BYTES + 2 * d.count), out, cap);
+}
+
+bool decodeDtc(const Record& rec, DtcRecord& d) {
+  if (rec.type != REC_DTC || rec.len < DTC_HEADER_BYTES) return false;
+  DtcRecord t = {};
+  t.mode  = rec.payload[0];
+  t.light = rec.payload[1];
+  t.count = rec.payload[2];
+  if (!dtcValid(t) || rec.len != DTC_HEADER_BYTES + 2 * t.count) return false;
+  for (uint8_t i = 0; i < t.count; i++)
+    t.code[i] = (uint16_t)((rec.payload[DTC_HEADER_BYTES + 2 * i] << 8) | rec.payload[DTC_HEADER_BYTES + 2 * i + 1]);
+  d = t;
+  return true;
+}
+
 const char* bootReasonName(uint8_t reason) {
   switch (reason) {
     case BOOT_POWERON:   return "power-on";

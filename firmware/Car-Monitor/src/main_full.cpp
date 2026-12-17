@@ -11,6 +11,7 @@
 #include "logger.h"
 #include "metrics.h"
 #include "elm327.h"
+#include "dtc_fake.h"
 #include "display_ui.h"
 #include "dashmodel.h"
 #include "places.h"
@@ -74,6 +75,17 @@ static void updateDash(uint32_t now, GpsStatus gst) {
   dash.volts = s.volts;
   dash.mafGps = s.mafGps;
   dash.elm = s.link;
+
+  ElmDtcState ds;                                      // check engine light and trouble codes
+  elmGetDtcState(ds);
+  dash.dtcLightKnown = ds.lightKnown;
+  dash.dtcLightOn = ds.lightOn;
+  dash.dtcCarCount = ds.carCount;
+  dash.dtcLightAtMs = ds.lightAtMs;
+  dash.dtcStoredKnown = ds.storedKnown;
+  dash.dtcPendingKnown = ds.pendingKnown;
+  dash.dtcStored = ds.stored;
+  dash.dtcPending = ds.pending;
 
   dash.gps = gst;
   dash.sats = lastFix.sats;
@@ -166,6 +178,24 @@ void loop() {
     loggerLogElm(e, item.tMs);                         // logged once a trip is open; it never decides when a trip starts
   }
 
+  ElmDtcItem dtcItem;                                  // trouble-code reports (trip start, and when they change)
+  while (elmPopDtc(dtcItem)) {
+    DtcRecord d;
+    d.mode = dtcItem.rep.mode;
+    d.light = dtcItem.rep.light;
+    d.count = dtcItem.rep.list.count;
+    for (uint8_t i = 0; i < d.count; i++) d.code[i] = dtcItem.rep.list.code[i];
+    loggerLogDtc(d, dtcItem.tMs);
+  }
+
+  static uint8_t lastFake = 0;                         // when the bench switch goes off, forget what it made up
+  uint8_t fakeNow = elmFakeScenario();
+  if (lastFake && !fakeNow) loggerForgetCodes();
+  lastFake = fakeNow;
+
+  ElmFreezeItem freezeItem;                            // freeze frame for a stored code (logging only)
+  while (elmPopFreeze(freezeItem)) loggerLogFreeze(freezeItem.rec, freezeItem.tMs);
+
   static bool probeHandedOver = false;                 // the car's supported-PID answers, once the probe is done
   if (!probeHandedOver && elmProbeCount() > 0) {
     ElmRecord pr[4];
@@ -192,6 +222,12 @@ void loop() {
     char c = (char)Serial.read();
     if (c == 'n') displayNextPage();
     else if (c == 't') displayToggleTouch();
+    else if (c == 'f') {                             // bench test only: pretend the car has a check engine light and codes
+      uint8_t s = elmFakeNext();
+      if (s) Serial.printf("fake codes %u of %u: %s\n  (real OBD polling is paused; a trip file opened now will contain these fake codes)\n",
+                           (unsigned)s, (unsigned)DTCFAKE_SCENARIOS, dtcFakeName(s));
+      else   Serial.println("fake codes OFF: back to the real car");
+    }
     else if (c == 'h') {                             // bench test only: hang on purpose to prove the watchdog resets us
       Serial.println("hanging on purpose; expect a reset in about 10 s");
       while (true) {}

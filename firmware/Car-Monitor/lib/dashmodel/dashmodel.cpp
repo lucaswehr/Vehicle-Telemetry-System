@@ -103,6 +103,7 @@ static DashField* add(DashPage& p, const char* label, const char* unit) {
   copyTo(f->label, sizeof f->label, label);
   copyTo(f->unit, sizeof f->unit, unit);
   copyTo(f->value, sizeof f->value, "--");
+  f->detail[0] = '\0';
   f->level = Level::NONE;
   return f;
 }
@@ -221,6 +222,38 @@ static void pageFuel(const DashInput& in, uint32_t now, DashPage& p) {
   if (mafOk) setDec(f, in.mafGps.v, 1, Level::OK);
 }
 
+static bool dtcLightFresh(const DashInput& in, uint32_t now) {
+  return in.dtcLightKnown && (uint32_t)(now - in.dtcLightAtMs) <= DASH_DTC_MAX_AGE_MS;
+}
+
+// Two rows for one list of codes: the first code (with its description) and the second. More than two shows
+// "+N" at the right of the second row. A list the car has not answered shows "--", never "none".
+static void codeRows(DashPage& p, const char* label, bool known, const DtcList& list, Level lv) {
+  DashField* a = add(p, label, "");
+  DashField* b = add(p, "", "");
+  b->value[0] = '\0';
+  if (!known) return;
+  if (list.count == 0) { setText(a, "NONE", Level::OK); return; }
+  DashField* row[2] = {a, b};
+  for (uint8_t i = 0; i < 2 && i < list.count; i++) {
+    dtcFormat(list.code[i], row[i]->value);
+    row[i]->level = lv;
+    const char* d = dtcDescribe(list.code[i]);
+    if (d) copyTo(row[i]->detail, sizeof row[i]->detail, d);
+  }
+  if (list.count > 2) {
+    snprintf(b->unit, sizeof b->unit, "+%u%s", (unsigned)(list.count - 2), list.overflow ? "+" : "");
+  }
+}
+
+static void pageCodes(const DashInput& in, uint32_t now, DashPage& p) {
+  p.title = "CODES";
+  DashField* f = add(p, "CHECK LIGHT", "");
+  if (dtcLightFresh(in, now)) setText(f, in.dtcLightOn ? "ON" : "OFF", in.dtcLightOn ? Level::BAD : Level::OK);
+  codeRows(p, "STORED", in.dtcStoredKnown, in.dtcStored, Level::BAD);
+  codeRows(p, "PENDING", in.dtcPendingKnown, in.dtcPending, Level::WARN);
+}
+
 const char* dashBootText(uint8_t reason, Level& level) {
   switch (reason) {
     case BOOT_POWERON:   level = Level::OK;   return "POWER-ON";
@@ -290,6 +323,7 @@ void dashBuild(const DashInput& in, uint32_t nowMs, uint8_t page, DashPage& out)
     case 0:  pageDrive(in, nowMs, out); break;
     case 1:  pageLocation(in, nowMs, out); break;
     case 3:  pageFuel(in, nowMs, out); break;
+    case 4:  pageCodes(in, nowMs, out); break;
     default: pageSystem(in, nowMs, out); break;
   }
 }
@@ -362,4 +396,7 @@ void dashFooter(const DashInput& in, uint32_t nowMs, DashFooter& out) {
   }
   it = &out.item[3];                                 // 3: clock
   it->level = dashClockText(in, nowMs, it->text, sizeof it->text) ? Level::OK : Level::NONE;
+  it = &out.item[DASH_FOOTER_CEL];                   // 4: the check engine light; only drawn while it is on
+  if (dtcLightFresh(in, nowMs) && in.dtcLightOn) { copyTo(it->text, sizeof it->text, "CEL"); it->level = Level::BAD; }
+  else                                           { it->text[0] = '\0'; it->level = Level::NONE; }
 }

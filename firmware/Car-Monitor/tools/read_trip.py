@@ -30,6 +30,8 @@ REC_ELM = 3
 REC_BOOT = 4
 REC_HEALTH = 5
 REC_PERF = 6
+REC_DTC = 7
+REC_FREEZE = 8
 GPS_RX_BUFFER = 1024    # size of the firmware's GPS serial buffer (gps.h), to judge gps_rx_peak against
 HEALTH_FMT = "<6I"
 HEALTH_LEN = struct.calcsize(HEALTH_FMT)  # 24
@@ -37,6 +39,14 @@ HEALTH_KEYS = ("loop_us", "flush_us", "display_us", "dropped", "queue_drops", "f
 PERF_FMT = "<6I"
 PERF_LEN = struct.calcsize(PERF_FMT)  # 24
 PERF_KEYS = ("gps_us", "logger_us", "dash_us", "gps_rx_peak", "loop_stack_free", "elm_stack_free")
+DTC_HEAD_LEN = 3                                     # trouble code record: mode, light state, count; then 2 bytes per code
+DTC_MAX_CODES = 16
+DTC_MODES = {0x03: "stored", 0x07: "pending", 0x0A: "permanent"}
+DTC_LIGHTS = {0: "off", 1: "ON", 2: "unknown"}
+FREEZE_HEAD_LEN = 3                                   # freeze frame record: trouble code (2, big-endian), item count
+FREEZE_MAX_ITEMS = 10
+FUEL_SYSTEM_STATUS = {1: "open loop (engine cold)", 2: "closed loop", 4: "open loop (load or deceleration)",
+                      8: "open loop (fault)", 16: "closed loop (sensor fault)"}
 MIN_MOVING_MPH = 5.0  # below this, GPS speed/position noise dominates
 GPS_FMT = "<iiHhHBBI"
 GPS_LEN = struct.calcsize(GPS_FMT)  # 20
@@ -87,6 +97,23 @@ def obd_unit(pid):
     return OBD_PIDS[pid][1] if pid in OBD_PIDS else ""
 
 
+def dtc_text(code):
+    """0x0301 -> "P0301". The top two bits pick the system, the next two say generic or maker-specific."""
+    a, b = code >> 8, code & 0xFF
+    return "PCBU"[a >> 6] + str((a >> 4) & 3) + f"{a & 15:X}{b >> 4:X}{b & 15:X}"
+
+
+def freeze_reading(pid, raw):
+    """One freeze frame reading as (name, unit, text). Same conversions as live readings; PID 03 is shown as words."""
+    if pid == 0x03:
+        return "fuel system", "", FUEL_SYSTEM_STATUS.get(raw[0], f"status {raw[0]:02X}") if raw else "?"
+    if pid in OBD_PIDS:
+        name, unit, need, fn = OBD_PIDS[pid]
+        if len(raw) >= need:
+            return name, unit, f"{fn(raw):.1f}".rstrip("0").rstrip(".")
+    return f"PID {pid:02X}", "", raw.hex(" ").upper()
+
+
 def rec_desc(r):
     """Short description of a record, for the stall list."""
     if "obd_status" in r:
@@ -99,6 +126,10 @@ def rec_desc(r):
         return "health"
     if "perf" in r:
         return "perf"
+    if "dtc" in r:
+        return "codes"
+    if "freeze" in r:
+        return "freeze frame"
     return f"type {r['type']}"
 
 
@@ -134,7 +165,7 @@ def parse(data: bytes):
     """Walk the file. Returns (records, stats). Bad data costs one byte, then we resync."""
     stats = dict(version=None, header_ok=False, records=0, crc_failures=0,
                  bytes_skipped=0, unknown_types=0, seq_gaps=0, seq_missing=0,
-                 time_gaps=0, time_gap_ms=0, truncated_tail=0, bad_obd=0, gaps=[])
+                 time_gaps=0, time_gap_ms=0, truncated_tail=0, bad_obd=0, bad_dtc=0, bad_freeze=0, gaps=[])
     if data[:4] != b"TLOG" or len(data) < 5:
         return [], stats
     stats["header_ok"] = True
@@ -180,10 +211,11 @@ def parse(data: bytes):
                 stats["seq_missing"] += seq - expect_seq
         expect_seq = seq + 1
 
+        # The trouble-code and freeze-frame records are the same: written at open, stamped with when the car answered.
         # The boot record and the supported-PID answers are written when the file is opened, but stamped with the time
         # they happened (the answers can be minutes older than the trip). They are not part of the live timeline, so
         # they must not create a stall or move the start of the run.
-        at_open = rtype == REC_BOOT or (rtype == REC_ELM and length == ELM_LEN and payload[0] in SUPPORT_PIDS)
+        at_open = rtype in (REC_BOOT, REC_DTC, REC_FREEZE) or (rtype == REC_ELM and length == ELM_LEN and payload[0] in SUPPORT_PIDS)
         gap_ms = tms - last_t if (last_t is not None and not at_open) else 0
         if gap_ms > 1000:
             stats["time_gaps"] += 1
@@ -211,6 +243,31 @@ def parse(data: bytes):
             rec.update(health=dict(zip(HEALTH_KEYS, struct.unpack(HEALTH_FMT, payload))))
         elif rtype == REC_PERF and length == PERF_LEN:
             rec.update(perf=dict(zip(PERF_KEYS, struct.unpack(PERF_FMT, payload))))
+        elif rtype == REC_DTC and length >= DTC_HEAD_LEN:
+            mode, light, count = payload[0], payload[1], payload[2]
+            if mode in DTC_MODES and light in DTC_LIGHTS and count <= DTC_MAX_CODES and length == DTC_HEAD_LEN + 2 * count:
+                codes = [struct.unpack_from(">H", payload, DTC_HEAD_LEN + 2 * k)[0] for k in range(count)]
+                rec.update(dtc=dict(mode=mode, light=light, codes=codes))
+            else:
+                stats["bad_dtc"] += 1          # CRC was fine but the contents make no sense
+        elif rtype == REC_FREEZE and length >= FREEZE_HEAD_LEN:
+            code, count = struct.unpack_from(">HB", payload, 0)
+            items, pos, ok = [], FREEZE_HEAD_LEN, count <= FREEZE_MAX_ITEMS
+            for _ in range(count if ok else 0):
+                if pos + 2 > length:
+                    ok = False
+                    break
+                pid, nb = payload[pos], payload[pos + 1]
+                pos += 2
+                if nb < 1 or nb > 2 or pos + nb > length:
+                    ok = False
+                    break
+                items.append((pid, bytes(payload[pos:pos + nb])))
+                pos += nb
+            if ok and pos == length:
+                rec.update(freeze=dict(code=code, items=items))
+            else:
+                stats["bad_freeze"] += 1       # CRC was fine but the contents make no sense
         else:
             stats["unknown_types"] += 1
         if gap_ms > 1000:
@@ -292,12 +349,33 @@ def summarize_perf(perf):
               f"OBD task {min(p['elm_stack_free'] for p in stacks)} B")
 
 
+def summarize_dtc(dtcs):
+    print(f"  trouble code reports: {len(dtcs)}")
+    for r in dtcs:
+        d = r["dtc"]
+        codes = ", ".join(dtc_text(c) for c in d["codes"]) or "none"
+        print(f"    {r['tms'] / 1000.0:9.1f} s  {DTC_MODES[d['mode']]:<9} light {DTC_LIGHTS[d['light']]:<7} codes: {codes}")
+
+
+def summarize_freeze(frames):
+    print(f"  freeze frames: {len(frames)}")
+    for r in frames:
+        f = r["freeze"]
+        which = dtc_text(f["code"]) if f["code"] else "code not reported"
+        print(f"    {r['tms'] / 1000.0:9.1f} s  snapshot for {which}")
+        for pid, raw in f["items"]:
+            name, unit, text = freeze_reading(pid, raw)
+            print(f"      {name:<16} {text} {unit}".rstrip())
+
+
 def summarize(path, recs, st, show_gaps=False):
     gps = [r for r in recs if "status" in r]
     obd = [r for r in recs if "obd_status" in r]
     boots = [r for r in recs if "boot_reason" in r]
     health = [r for r in recs if "health" in r]
     perf = [r for r in recs if "perf" in r]
+    dtcs = [r for r in recs if "dtc" in r]
+    freezes = [r for r in recs if "freeze" in r]
     print(path)
     if not st["header_ok"]:
         print("  NOT A TLOG FILE (bad header)")
@@ -326,10 +404,18 @@ def summarize(path, recs, st, show_gaps=False):
         print(f"  unknown record types: {st['unknown_types']}")
     if st["bad_obd"]:
         print(f"  OBD records with impossible contents: {st['bad_obd']}")
+    if st["bad_dtc"]:
+        print(f"  trouble code records with impossible contents: {st['bad_dtc']}")
+    if st["bad_freeze"]:
+        print(f"  freeze frame records with impossible contents: {st['bad_freeze']}")
     if health:
         summarize_health(health)
     if perf:
         summarize_perf(perf)
+    if dtcs:
+        summarize_dtc(dtcs)
+    if freezes:
+        summarize_freeze(freezes)
     if obd:
         summarize_obd(obd)
         sup = supported_pids(obd)
@@ -422,4 +508,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main()

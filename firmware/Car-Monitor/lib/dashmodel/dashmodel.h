@@ -5,6 +5,7 @@
 #include "sdstate.h"
 #include "fuelcalc.h"
 #include "logfmt.h"          // BOOT_* reset-reason numbers
+#include "dtc.h"             // DtcList (trouble codes)
 
 // Pure logic that turns the latest readings into the text and alert colors for each dashboard page.
 // No screen code and no Arduino calls, so it is unit-tested on the PC. The screen code only draws
@@ -35,6 +36,7 @@ bool sampleFresh(const Sample& s, uint32_t nowMs, uint32_t maxAgeMs);   // wrap-
 constexpr uint32_t DASH_OBD_MAX_AGE_MS  = 2000;    // polled several times a second
 constexpr uint32_t DASH_VOLT_MAX_AGE_MS = 15000;   // read every 10 s (every 5 s with the key off)
 constexpr uint32_t DASH_GPS_MAX_AGE_MS  = 3000;
+constexpr uint32_t DASH_DTC_MAX_AGE_MS  = 30000;   // the check engine light is read every 10 s; older than this it is "--"
 
 // ---------- alert thresholds (change here) ----------
 constexpr float DASH_COOLANT_WARN_F      = 225.0f;
@@ -99,16 +101,26 @@ struct DashInput {
   DashClock clock;
   bool      bootKnown = false;      // set once at start-up from the chip's reset reason
   uint8_t   bootReason = 0;         // BOOT_* (see logfmt.h)
+  // Check engine light and trouble codes (see lib/dtc_watch). Nothing is "none" until the car has answered.
+  bool      dtcLightKnown = false;
+  bool      dtcLightOn = false;
+  uint8_t   dtcCarCount = 0;
+  uint32_t  dtcLightAtMs = 0;
+  bool      dtcStoredKnown = false;
+  bool      dtcPendingKnown = false;
+  DtcList   dtcStored;
+  DtcList   dtcPending;
 };
 
 // ---------- the pages ----------
-constexpr uint8_t DASH_PAGES      = 4;      // 0 = DRIVE, 1 = LOCATION, 2 = SYSTEM, 3 = FUEL
+constexpr uint8_t DASH_PAGES      = 5;      // 0 = DRIVE, 1 = LOCATION, 2 = SYSTEM, 3 = FUEL, 4 = CODES
 constexpr uint8_t DASH_MAX_FIELDS = 8;
 
 struct DashField {
   char  label[12];
   char  value[18];
   char  unit[6];
+  char  detail[40];        // optional small line under the value (a trouble code's description); "" if none
   Level level;
 };
 
@@ -126,7 +138,9 @@ bool dashDateText(const DashInput& in, uint32_t nowMs, char* out, size_t cap);
 // "9:58 PM"; false (and out = "--:--") while the clock is unknown.
 bool dashClockText(const DashInput& in, uint32_t nowMs, char* out, size_t cap);
 
-constexpr uint8_t DASH_FOOTER_ITEMS = 4;             // logging, OBD link, GPS, clock
+constexpr uint8_t DASH_FOOTER_ITEMS = 5;             // logging, OBD link, GPS, clock, check engine light
+constexpr uint8_t DASH_FOOTER_CLOCK = 3;             // drawn at the right; the others run left to right
+constexpr uint8_t DASH_FOOTER_CEL   = 4;             // "CEL" in red while the light is on; empty text otherwise
 
 struct FooterItem {
   char  text[10];

@@ -74,11 +74,16 @@ static float decode(uint8_t pid, const uint8_t* d) {
   return 0.0f;
 }
 
-// Finds the answer to "01<pid>" in the reply and copies its `need` data bytes to `out`.
-static ElmStatus extractData(const char* raw, uint8_t pid, uint8_t need, uint8_t* out) {
+// Finds the answer to "<mode><pid>" (mode 01), or "<mode><pid>00" when hasFrame is set (mode 02: freeze frame 0),
+// in the reply and copies its `need` data bytes to `out`. A mode 02 answer carries the frame number after the PID;
+// it is skipped, not returned.
+static ElmStatus extractModeData(const char* raw, uint8_t mode, uint8_t pid, bool hasFrame, uint8_t need, uint8_t* out) {
   if (!raw) return ElmStatus::BAD_FORMAT;
 
-  char echo[5] = {'0', '1', "0123456789ABCDEF"[pid >> 4], "0123456789ABCDEF"[pid & 15], 0};
+  const char* hx = "0123456789ABCDEF";
+  char echo[7] = {'0', hx[mode & 15], hx[pid >> 4], hx[pid & 15], 0, 0, 0};
+  if (hasFrame) { echo[4] = '0'; echo[5] = '0'; }
+  const uint8_t skip = hasFrame ? 1 : 0;
   ElmStatus problem = ElmStatus::BAD_FORMAT;   // the most informative failure seen so far
 
   const char* p = raw;
@@ -118,13 +123,25 @@ static ElmStatus extractData(const char* raw, uint8_t pid, uint8_t need, uint8_t
     for (size_t i = 0; i < nb; i++) b[i] = (uint8_t)(hexVal(line[2 * i]) * 16 + hexVal(line[2 * i + 1]));
 
     if (b[0] == 0x7F) { if (problem == ElmStatus::BAD_FORMAT) problem = ElmStatus::NEGATIVE_RESPONSE; continue; }
-    if (b[0] != 0x41 || nb < 2) continue;                    // not a mode 01 answer
+    if (b[0] != (uint8_t)(0x40 | mode) || nb < 2u + skip) continue;   // not an answer to this mode
     if (b[1] != pid) { problem = ElmStatus::WRONG_PID; continue; }
-    if (nb - 2 < need) continue;                              // truncated: keep looking, else BAD_FORMAT
-    for (uint8_t i = 0; i < need; i++) out[i] = b[2 + i];
+    if (nb - 2 - skip < need) continue;                       // truncated: keep looking, else BAD_FORMAT
+    for (uint8_t i = 0; i < need; i++) out[i] = b[2 + skip + i];
     return ElmStatus::OK;
   }
   return problem;
+}
+
+static ElmStatus extractData(const char* raw, uint8_t pid, uint8_t need, uint8_t* out) {
+  return extractModeData(raw, 0x01, pid, false, need, out);
+}
+
+ElmStatus elmParseModeData(const char* raw, uint8_t mode, uint8_t pid, bool hasFrame, uint8_t need, uint8_t* out) {
+  if (!out || need == 0 || need > 4 || (mode != 0x01 && mode != 0x02)) return ElmStatus::UNSUPPORTED_PID;
+  uint8_t d[4];
+  ElmStatus s = extractModeData(raw, mode, pid, hasFrame, need, d);
+  if (s == ElmStatus::OK) for (uint8_t i = 0; i < need; i++) out[i] = d[i];
+  return s;
 }
 
 ElmStatus elmParseMode01(const char* raw, uint8_t pid, float& value) {
@@ -156,6 +173,15 @@ bool elmMode01Request(uint8_t pid, char* out, size_t cap, uint8_t responses) {
   if (responses) { out[4] = (char)('0' + responses); out[5] = '\0'; }
   else           { out[4] = '\0'; }
   return true;
+}
+
+ElmStatus elmParseMil(const char* raw, bool& lightOn, uint8_t& codeCount) {
+  uint8_t d[4];
+  ElmStatus s = extractData(raw, PID_MONITOR_STATUS, 4, d);
+  if (s != ElmStatus::OK) return s;
+  lightOn   = (d[0] & 0x80) != 0;
+  codeCount = (uint8_t)(d[0] & 0x7F);
+  return ElmStatus::OK;
 }
 
 ElmStatus elmParseSupported(const char* raw, uint8_t basePid, uint32_t& mask) {

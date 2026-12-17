@@ -25,6 +25,20 @@ void loggerLogHealth(const HealthRecord& h, uint32_t tMs);
 // Once-a-second timing and headroom record (see PerfRecord). Does nothing unless a file is open.
 void loggerLogPerf(const PerfRecord& p, uint32_t tMs);
 
+// A trouble-code report (stored or pending codes plus the check engine light). The latest of each kind is kept in
+// memory and written near the start of every trip file, because the car is usually read at key-on, before the trip
+// file exists. If a file is open it is also written now, so changes during the drive are recorded when they happen.
+void loggerLogDtc(const DtcRecord& d, uint32_t tMs);
+
+// A freeze frame: the engine's readings when the car stored a code. Kept in memory and written near the start of
+// every trip file (like the code reports), and written now if a file is open. A new stored-code report clears the
+// kept one first, so a frame for codes that are gone is never written into a later trip.
+void loggerLogFreeze(const FreezeRecord& f, uint32_t tMs);
+
+// Forget the kept trouble-code reports and freeze frame, so they are not written into the next trip file. Used when
+// the bench "fake codes" switch is turned off.
+void loggerForgetCodes();
+
 SdState  loggerState();
 uint32_t loggerRecords();                // records written into the log (or buffered for it)
 uint32_t loggerDropped();                // records lost because the card was unavailable or a write failed
