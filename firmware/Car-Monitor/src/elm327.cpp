@@ -5,6 +5,7 @@
 #include "elm_parse.h"
 #include "elm_poll.h"
 #include "freeze.h"
+#include "dtc_fake.h"
 
 // ----- settings -----
 static const uint8_t  ADAPTER_ADDR[6] = {0x00, 0x10, 0xCC, 0x4F, 0x36, 0x03};   // your adapter ("OBDII")
@@ -29,6 +30,8 @@ static ElmDtcState dtcState;                      // guarded by snapMux
 static DtcWatch dtcW;                             // used by the ELM task only
 static QueueHandle_t freezeQueue = nullptr;       // freeze frames for the logger (rare: once per new stored code)
 static FreezeTrigger freezeTrig;                  // used by the ELM task only
+static volatile uint8_t fakeScenario = 0;         // bench switch (see elmFakeNext): 0 = the real car
+static uint8_t fakeApplied = 0;                   // ELM task only: the scenario the code watcher was last started for
 static volatile uint32_t queueDrops = 0;
 
 static void setLink(ElmLink l) {
@@ -52,6 +55,14 @@ void elmGetSnapshot(ElmSnapshot& out) {
 bool elmPopLog(ElmLogItem& out) {
   return logQueue && xQueueReceive(logQueue, &out, 0) == pdTRUE;
 }
+
+uint8_t elmFakeNext() {
+  uint8_t n = (uint8_t)((fakeScenario + 1) % (DTCFAKE_SCENARIOS + 1));
+  fakeScenario = n;
+  return n;
+}
+
+uint8_t elmFakeScenario() { return fakeScenario; }
 
 bool elmPopFreeze(ElmFreezeItem& out) {
   return freezeQueue && xQueueReceive(freezeQueue, &out, 0) == pdTRUE;
@@ -232,6 +243,19 @@ static void probeSupportedPids() {
   Serial.println(any ? "" : " (no answer)");
 }
 
+// One question for the car's trouble-code and freeze-frame answers: sent to the adapter, or answered from the canned
+// replies when the bench switch is on. Everything after this (parsers, queues, logging, screen) is the real path.
+static bool askCar(const char* cmd, ElmReplyBuffer& b, uint32_t timeoutMs) {
+  uint8_t sc = fakeScenario;
+  if (!sc) return sendAndWait(cmd, b, timeoutMs);
+  elmReplyReset(b);
+  const char* text = dtcFakeReply(sc, cmd);
+  if (!text) return false;
+  elmFeed(b, text, strlen(text));
+  elmFeed(b, ">", 1);                               // the adapter's prompt: the reply is complete
+  return b.complete;
+}
+
 // Reads the freeze frame (OBD mode 02, frame 0): which code the snapshot belongs to, then each reading in
 // freezePids(). A reading the car does not answer is left out; three failures in a row end the attempt, so a car
 // without mode 02 costs a few seconds once per drive. Logged only if the car answered something.
@@ -246,7 +270,7 @@ static void runFreeze() {
   for (int i = -1; i < (int)count && failsInARow < 3; i++) {
     uint8_t pid = (i < 0) ? FREEZE_PID_DTC : pids[i];
     if (!freezeRequest(pid, cmd, sizeof cmd)) continue;
-    bool got = sendAndWait(cmd, b, REPLY_MS);
+    bool got = askCar(cmd, b, REPLY_MS);
     uint8_t d[4];
     uint8_t n = 0;
     ElmStatus st = got ? freezeParse(elmReplyText(b), pid, d, n) : ElmStatus::BAD_FORMAT;
@@ -270,7 +294,7 @@ static void runDtcAsk(DtcAsk ask) {
   char cmd[8];
   if (ask == DtcAsk::LIGHT) {
     if (!elmMode01Request(PID_MONITOR_STATUS, cmd, sizeof cmd, RESPONSES_HINT)) return;
-    bool got = sendAndWait(cmd, b, REPLY_MS);
+    bool got = askCar(cmd, b, REPLY_MS);
     bool on = false;
     uint8_t count = 0;
     ElmStatus st = got ? elmParseMil(elmReplyText(b), on, count) : ElmStatus::BAD_FORMAT;
@@ -288,7 +312,7 @@ static void runDtcAsk(DtcAsk ask) {
   }
   uint8_t mode = (ask == DtcAsk::STORED) ? DTC_MODE_STORED : DTC_MODE_PENDING;
   if (!dtcRequest(mode, cmd, sizeof cmd)) return;
-  bool got = sendAndWait(cmd, b, DTC_REPLY_MS);
+  bool got = askCar(cmd, b, DTC_REPLY_MS);
   DtcList list;
   ElmStatus st = got ? dtcParse(elmReplyText(b), mode, list) : ElmStatus::BAD_FORMAT;
   uint32_t done = millis();
@@ -333,6 +357,25 @@ static void elmTask(void*) {
 
   for (;;) {
     uint32_t now = millis();
+
+    if (fakeScenario != fakeApplied) {                 // the bench switch moved: start the code watcher over
+      fakeApplied = fakeScenario;
+      dtcArmed = false;
+      portENTER_CRITICAL(&snapMux);
+      dtcState = ElmDtcState();                        // the screen forgets the last answers
+      portEXIT_CRITICAL(&snapMux);
+    }
+    if (fakeApplied) {                                 // bench only: canned replies instead of the car
+      if (!dtcArmed) {
+        dtcWatchStart(dtcW, now);
+        freezeTriggerReset(freezeTrig);
+        dtcArmed = true;
+      }
+      DtcAsk ask = dtcWatchNext(dtcW, now);
+      if (ask != DtcAsk::NOTHING) runDtcAsk(ask);
+      vTaskDelay(pdMS_TO_TICKS(50));
+      continue;
+    }
 
     if (elmPoll.mode == PollMode::DOWN) {
       if (pollReconnectDue(elmPoll, now)) {

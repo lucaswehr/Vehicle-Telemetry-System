@@ -35,6 +35,10 @@ void loggerLogDtc(const DtcRecord& d, uint32_t tMs);
 // kept one first, so a frame for codes that are gone is never written into a later trip.
 void loggerLogFreeze(const FreezeRecord& f, uint32_t tMs);
 
+// Forget the kept trouble-code reports and freeze frame, so they are not written into the next trip file. Used when
+// the bench "fake codes" switch is turned off.
+void loggerForgetCodes();
+
 SdState  loggerState();
 uint32_t loggerRecords();                // records written into the log (or buffered for it)
 uint32_t loggerDropped();                // records lost because the card was unavailable or a write failed

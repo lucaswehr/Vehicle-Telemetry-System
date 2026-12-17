@@ -27,7 +27,7 @@ static DashFooter shownFooter;
 static bool footerValid = false;
 
 // what is drawn in each row, so only changed rows are redrawn (no flicker)
-struct RowCache { char value[18]; char detail[30]; Level level; bool valid; };
+struct RowCache { char value[18]; char detail[40]; Level level; bool valid; };
 static RowCache cache[DASH_MAX_FIELDS];
 
 // Touch filtering. A real tap is a point that stays on the glass for a moment and has sensible coordinates;

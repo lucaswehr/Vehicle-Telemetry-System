@@ -120,7 +120,7 @@ struct DashField {
   char  label[12];
   char  value[18];
   char  unit[6];
-  char  detail[30];        // optional small line under the value (a trouble code's description); "" if none
+  char  detail[40];        // optional small line under the value (a trouble code's description); "" if none
   Level level;
 };
 

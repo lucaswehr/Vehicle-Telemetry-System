@@ -50,6 +50,12 @@ struct ElmDtcState {
 void     elmStart();                          // creates the task; call once from setup()
 void     elmGetSnapshot(ElmSnapshot& out);    // thread-safe copy
 bool     elmPopLog(ElmLogItem& out);          // next reading for the log; false when none are waiting
+// Bench testing only: pretend the car reports a check engine light, trouble codes and a freeze frame, using the canned
+// replies in lib/dtc_fake. The replies go through the real parsers, queues, logger and screen. Each call moves to the
+// next scenario (1..DTCFAKE_SCENARIOS) and then back to 0 = off (the real car). While it is on, real OBD polling is
+// paused. Returns the scenario now selected.
+uint8_t  elmFakeNext();
+uint8_t  elmFakeScenario();
 bool     elmPopFreeze(ElmFreezeItem& out);    // next freeze frame for the log; false when none are waiting
 bool     elmPopDtc(ElmDtcItem& out);          // next code report for the log; false when none are waiting
 void     elmGetDtcState(ElmDtcState& out);    // thread-safe copy

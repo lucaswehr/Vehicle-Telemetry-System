@@ -42,7 +42,7 @@ ElmStatus dtcParse(const char* raw, uint8_t mode, DtcList& list);
 // Writes the code as text, for example 0x0301 gives "P0301". `out` must hold 6 bytes.
 void dtcFormat(uint16_t code, char* out);
 
-// A short description (28 characters at most) for the common codes, or nullptr if this table does not know
+// A short plain-English description (38 characters at most) for the common codes, or nullptr if this table does not know
 // the code. A nullptr is normal for maker-specific codes; show the code itself then.
 const char* dtcDescribe(uint16_t code);
 

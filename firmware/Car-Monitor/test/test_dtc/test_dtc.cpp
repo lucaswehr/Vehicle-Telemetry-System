@@ -175,7 +175,10 @@ void test_overflow_keeps_the_first_codes_and_says_so() {
 // ---- descriptions ----
 void test_known_and_unknown_descriptions() {
   TEST_ASSERT_EQUAL_STRING("Cylinder 1 misfire", dtcDescribe(0x0301));
-  TEST_ASSERT_EQUAL_STRING("Catalyst efficiency low B1", dtcDescribe(0x0420));
+  TEST_ASSERT_EQUAL_STRING("Catalytic converter weak (bank 1)", dtcDescribe(0x0420));
+  TEST_ASSERT_EQUAL_STRING("Front oxygen sensor slow (bank 1)", dtcDescribe(0x0133));
+  TEST_ASSERT_EQUAL_STRING("Rear oxygen sensor dead (bank 1)", dtcDescribe(0x0140));   // codes count in decimal digits: 0139 then 0140
+  TEST_ASSERT_EQUAL_STRING("Rear oxygen sensor heater (bank 2)", dtcDescribe(0x0161));
   TEST_ASSERT_NULL(dtcDescribe(0x1131));   // maker-specific, not in the table
   TEST_ASSERT_NULL(dtcDescribe(0x0000));
   TEST_ASSERT_NULL(dtcDescribe(0xFFFF));
@@ -185,7 +188,7 @@ void test_table_is_sorted_unique_and_fits_the_screen() {
   for (size_t i = 0; i < dtcDescriptionCount(); i++) {
     const char* t = dtcDescriptionText(i);
     TEST_ASSERT_NOT_NULL(t);
-    TEST_ASSERT_TRUE(strlen(t) >= 1 && strlen(t) <= 28);
+    TEST_ASSERT_TRUE(strlen(t) >= 1 && strlen(t) <= 38);
     if (i > 0) TEST_ASSERT_TRUE(dtcDescriptionCode(i - 1) < dtcDescriptionCode(i));   // sorted, no duplicates
     TEST_ASSERT_EQUAL_STRING(t, dtcDescribe(dtcDescriptionCode(i)));                  // every entry is findable
   }

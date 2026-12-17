@@ -11,6 +11,7 @@
 #include "logger.h"
 #include "metrics.h"
 #include "elm327.h"
+#include "dtc_fake.h"
 #include "display_ui.h"
 #include "dashmodel.h"
 #include "places.h"
@@ -187,6 +188,11 @@ void loop() {
     loggerLogDtc(d, dtcItem.tMs);
   }
 
+  static uint8_t lastFake = 0;                         // when the bench switch goes off, forget what it made up
+  uint8_t fakeNow = elmFakeScenario();
+  if (lastFake && !fakeNow) loggerForgetCodes();
+  lastFake = fakeNow;
+
   ElmFreezeItem freezeItem;                            // freeze frame for a stored code (logging only)
   while (elmPopFreeze(freezeItem)) loggerLogFreeze(freezeItem.rec, freezeItem.tMs);
 
@@ -216,6 +222,12 @@ void loop() {
     char c = (char)Serial.read();
     if (c == 'n') displayNextPage();
     else if (c == 't') displayToggleTouch();
+    else if (c == 'f') {                             // bench test only: pretend the car has a check engine light and codes
+      uint8_t s = elmFakeNext();
+      if (s) Serial.printf("fake codes %u of %u: %s\n  (real OBD polling is paused; a trip file opened now will contain these fake codes)\n",
+                           (unsigned)s, (unsigned)DTCFAKE_SCENARIOS, dtcFakeName(s));
+      else   Serial.println("fake codes OFF: back to the real car");
+    }
     else if (c == 'h') {                             // bench test only: hang on purpose to prove the watchdog resets us
       Serial.println("hanging on purpose; expect a reset in about 10 s");
       while (true) {}

@@ -393,6 +393,11 @@ void loggerLogDtc(const DtcRecord& d, uint32_t tMs) {
   if (n) appendLive(rec, n);
 }
 
+void loggerForgetCodes() {
+  dtcHave[0] = dtcHave[1] = false;
+  freezeHave = false;
+}
+
 // A freeze frame. Kept for the next trip file, and written now if a file is already open.
 void loggerLogFreeze(const FreezeRecord& f, uint32_t tMs) {
   freezeLast = f;
