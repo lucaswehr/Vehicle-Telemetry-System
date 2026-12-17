@@ -42,7 +42,7 @@ Rule for this README: a feature is only marked done once it works, and every pha
 
 **Tools.** `firmware/Car-Monitor/tools/read_trip.py` parses a trip, checks every CRC and sequence number, and reports the performance records. `trip_viewer.html` is a browser viewer for the same logs, including a trouble-code card.
 
-**Testing.** The logic lives in small libraries under `lib/` with no hardware dependencies, covered by 17 Unity test suites that run on the PC (`pio test -e native`). GitHub Actions runs those tests and builds the firmware on every push.
+**Testing.** The logic lives in small libraries under `lib/` with no hardware dependencies, covered by 18 Unity test suites that run on the PC (`pio test -e native`). GitHub Actions runs those tests and builds the firmware on every push. On the bench, pressing `f` in the serial monitor cycles through pretend cars (check engine light on with stored and pending codes and a freeze frame, pending only, no codes, many codes, no answer) so the CODES page, the CEL marker and the logging can be checked without a real fault. The canned replies go through the real parsers, logger and screen; real OBD polling is paused until `f` is pressed back to off.
 
 ## Measured results
 
