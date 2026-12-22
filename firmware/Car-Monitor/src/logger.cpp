@@ -2,6 +2,8 @@
 #include <SD.h>
 #include <math.h>
 #include <string.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include "logger.h"
 #include "dtc.h"
 #include "logfmt.h"
@@ -33,7 +35,10 @@ static File     file;
 static uint8_t  buf[512];
 static size_t   used = 0;
 static uint16_t pendingRecs = 0;             // records sitting in buf, not yet on the card
-static uint32_t seq = 0, lastFixCount = 0, lastFlushMs = 0;
+static uint32_t seq = 0, lastFixCount = 0, lastFlushMs = 0, lastCommitMs = 0;
+static uint8_t  commitFails = 0;             // times the file could not be reopened after a close
+static bool     commitOff = false;           // after COMMIT_GIVE_UP failures, stop closing files (log as before)
+static const uint8_t COMMIT_GIVE_UP = 3;
 static uint32_t records = 0, dropped = 0, writeErrors = 0;
 static char     path[40] = "";
 static SdHealth health;
@@ -56,6 +61,25 @@ static bool     bootPending = false;         // not yet written to a trip file
 // Timing (microseconds). The window stat is reset each time main reads it; the total never is.
 static Stat     flushWin, flushAll;
 static uint32_t mountMaxUs = 0;
+
+// A short text diary on the card (boot.log): one line per important event, so a missing trip can be explained
+// afterwards. It is opened, appended to and closed each time, and stops growing at 32 KB. Failures are ignored.
+static void bootLog(const char* fmt, ...) {
+  char line[96];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(line, sizeof line, fmt, ap);
+  va_end(ap);
+  Serial.println(line);
+  File f = SD.open("/boot.log", FILE_APPEND);          // FILE_WRITE would erase the file each time
+  if (!f) return;
+  if (f.size() < 32768) {
+    char out[128];
+    int n = snprintf(out, sizeof out, "%lu ms: %s\r\n", (unsigned long)millis(), line);
+    if (n > 0) f.write((const uint8_t*)out, (size_t)n);
+  }
+  f.close();
+}
 
 // Close everything and release the card so a later SD.begin() starts from a clean state.
 static void dropCard() {
@@ -92,6 +116,24 @@ static bool flushBuf() {
   statRecord(flushWin, dt);
   statRecord(flushAll, dt);
   return ok;
+}
+
+// Closes the trip file and reopens it for appending. Closing is what makes the card save the file's name and
+// size (its directory entry); flush() alone does not, and the car cuts the power with the file open. A trip
+// that was only ever flushed can end up as data on the card with no file to show for it.
+// FILE_APPEND, not FILE_WRITE: on the ESP32 FILE_WRITE starts the file over. Returns false if it could not be reopened.
+static bool commitTripFile() {
+  if (commitOff) return true;                // given up: the file stays open, as it did before this feature
+  uint32_t t0 = micros();
+  file.close();
+  file = SD.open(path, FILE_APPEND);
+  lastCommitMs = millis();
+  uint32_t dt = micros() - t0;
+  statRecord(flushWin, dt);                  // counted with the flushes: both are time the loop is stuck on the card
+  statRecord(flushAll, dt);
+  if (file) { commitFails = 0; return true; }
+  if (++commitFails >= COMMIT_GIVE_UP) commitOff = true;   // a card that cannot reopen its own file: do not keep trying
+  return false;
 }
 
 // Out of space: close the file and stop until the next power-up.
@@ -240,14 +282,17 @@ static bool openTripFile(const GpsFix& fix) {
     }
   }
   if (!flushBuf()) return false;
+  if (!commitTripFile()) return false;       // saves the name now, so the file is listed from the first second
   preRollClear(preroll);
   Serial.printf("logging to %s\n", path);
+  bootLog("trip file opened: %s", path);
   return true;
 }
 
 // Opens the trip file and moves the state machine on.
 static void startTrip(const GpsFix& fix) {
   bool ok = openTripFile(fix);
+  if (!ok) bootLog("trip file FAILED to open or write");
   if (sdOnFileResult(health, ok, millis())) {
     dropCard();                              // could not create the file: release the card and retry the mount
   } else if (spaceIsFull(space)) {
@@ -274,6 +319,7 @@ void loggerSetBootReason(uint8_t reason) {
 bool loggerInit() {
   bool ok = timedMount();
   sdOnMountResult(health, ok, millis());
+  if (ok) bootLog("boot: card mounted, %lu MB free, waiting for movement", (unsigned long)(space.freeBytes >> 20));
   if (!ok) Serial.println("SD: mount failed, will keep retrying");
   else if (spaceIsFull(space)) stopFull();
   return ok;
@@ -285,7 +331,7 @@ void loggerUpdate(const GpsFix& fix, GpsStatus st, uint32_t fixCount) {
     bool ok = timedMount();
     sdOnMountResult(health, ok, millis());
     if (ok) {
-      Serial.printf("SD: recovered (remount #%lu)\n", (unsigned long)health.remounts);
+      bootLog("SD: recovered (remount #%lu)", (unsigned long)health.remounts);
       if (spaceIsFull(space)) stopFull();
     }
   }
@@ -348,6 +394,14 @@ void loggerUpdate(const GpsFix& fix, GpsStatus st, uint32_t fixCount) {
   // 3. Flush at least once a second.
   if (health.state == SdState::LOGGING && used > 0 && millis() - lastFlushMs >= 1000)
     noteFlush(flushBuf());
+
+  // 4. Every few seconds, right after a flush, close and reopen the file so its directory entry is saved.
+  if (health.state == SdState::LOGGING && used == 0 && sdCommitDue(lastCommitMs, millis())) {
+    if (!commitTripFile() && sdOnFileLost(health, millis())) {
+      writeErrors++;
+      dropCard();                            // the file is gone: release the card and retry the mount
+    }
+  }
 }
 
 // One OBD reading. It goes through the same buffer as the GPS records, so the file stays in the order the
@@ -425,6 +479,7 @@ void loggerLogPerf(const PerfRecord& p, uint32_t tMs) {
 }
 
 SdState  loggerState()         { return health.state; }
+const char* loggerPath()       { return health.state == SdState::LOGGING ? path : ""; }
 uint32_t loggerRecords()       { return records; }
 uint32_t loggerDropped()       { return dropped; }
 uint32_t loggerWriteErrors()   { return writeErrors; }

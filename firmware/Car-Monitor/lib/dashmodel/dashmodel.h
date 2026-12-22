@@ -81,6 +81,9 @@ struct DashClock {
   uint32_t atMs = 0;
 };
 void dashClockSet(DashClock& c, uint8_t month, uint8_t day, uint8_t hour, uint8_t minute, uint8_t second, uint32_t nowMs);
+// "/2026-12-21_trip1.bin" -> "12-21_trip1", "/trip_0001.bin" -> "trip_0001": short enough for a row.
+void dashTripLabel(const char* path, char* out, size_t cap);
+
 bool dashClockNow(const DashClock& c, uint32_t nowMs, uint8_t& hour, uint8_t& minute);
 
 // ---------- everything the pages need ----------
@@ -92,6 +95,7 @@ struct DashInput {
   SdState   sd = SdState::UNMOUNTED;
   bool      sdFreeKnown = false;
   uint32_t  sdFreeMb = 0;
+  char      sdFile[16] = {0};       // short name of the trip file being written (see dashTripLabel); "" if none
   ElmLink   elm = ElmLink::OFF;
   bool      cityKnown = false;
   char      city[24] = {0};

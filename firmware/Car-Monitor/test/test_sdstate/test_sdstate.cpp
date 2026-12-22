@@ -1,6 +1,30 @@
 #include <unity.h>
 #include "sdstate.h"
 
+void test_commit_is_due_every_five_seconds() {
+  TEST_ASSERT_FALSE(sdCommitDue(1000, 1000));
+  TEST_ASSERT_FALSE(sdCommitDue(1000, 5999));
+  TEST_ASSERT_TRUE(sdCommitDue(1000, 1000 + SD_COMMIT_EVERY_MS));
+  TEST_ASSERT_TRUE(sdCommitDue(1000, 60000));
+}
+void test_commit_timing_survives_millis_wraparound() {
+  uint32_t last = 0xFFFFFFFFu - 1000;                  // 1 s before the counter wraps
+  TEST_ASSERT_FALSE(sdCommitDue(last, 2000));          // 3 s later, after the wrap
+  TEST_ASSERT_TRUE(sdCommitDue(last, 4000));           // 5 s later
+}
+void test_losing_the_file_drops_to_unmounted_only_while_logging() {
+  SdHealth h;
+  sdOnMountResult(h, true, 0);
+  TEST_ASSERT_FALSE(sdOnFileLost(h, 10));              // ARMED: nothing to lose
+  TEST_ASSERT_TRUE(h.state == SdState::ARMED);
+  sdOnFileResult(h, true, 20);
+  TEST_ASSERT_TRUE(sdOnFileLost(h, 30));               // LOGGING: caller must clean up
+  TEST_ASSERT_TRUE(h.state == SdState::UNMOUNTED);
+  TEST_ASSERT_FALSE(sdShouldRetry(h, 500));
+  TEST_ASSERT_TRUE(sdShouldRetry(h, 1100));
+  TEST_ASSERT_FALSE(sdOnFileLost(h, 2000));            // already down: ignored
+}
+
 void test_starts_unmounted_and_retries_immediately() {
   SdHealth h;
   TEST_ASSERT_TRUE(h.state == SdState::UNMOUNTED);
@@ -149,5 +173,8 @@ int main() {
   RUN_TEST(test_three_consecutive_failures_drop_to_unmounted);
   RUN_TEST(test_remount_is_counted);
   RUN_TEST(test_write_result_ignored_when_unmounted);
+  RUN_TEST(test_commit_is_due_every_five_seconds);
+  RUN_TEST(test_commit_timing_survives_millis_wraparound);
+  RUN_TEST(test_losing_the_file_drops_to_unmounted_only_while_logging);
   return UNITY_END();
 }

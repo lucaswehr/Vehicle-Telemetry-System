@@ -46,6 +46,18 @@ bool sdOnWriteResult(SdHealth& h, bool ok, uint32_t nowMs) {
   return false;
 }
 
+bool sdCommitDue(uint32_t lastCommitMs, uint32_t nowMs) {
+  return (uint32_t)(nowMs - lastCommitMs) >= SD_COMMIT_EVERY_MS;
+}
+
+bool sdOnFileLost(SdHealth& h, uint32_t nowMs) {
+  if (h.state != SdState::LOGGING) return false;
+  h.state = SdState::UNMOUNTED;
+  h.lastAttemptMs = nowMs;
+  h.retryDelayMs = SD_RETRY_BASE_MS;
+  return true;
+}
+
 void sdOnFull(SdHealth& h) { h.state = SdState::FULL; }
 
 void spaceInit(SdSpace& s, uint64_t freeBytes) { s.freeBytes = freeBytes; }

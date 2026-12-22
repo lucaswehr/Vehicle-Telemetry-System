@@ -316,7 +316,7 @@ void test_trip_time_format() {
 void test_system_page_healthy() {
   DashPage p = build(healthy(), 2);
   TEST_ASSERT_EQUAL_STRING("SYSTEM", p.title);
-  TEST_ASSERT_EQUAL(6, p.count);
+  TEST_ASSERT_EQUAL(7, p.count);
   expectField(p, "SD CARD", "LOGGING", Level::OK);
   expectField(p, "SD FREE", "14.6 GB", Level::OK);
   expectField(p, "ELM327", "LIVE", Level::OK);
@@ -350,6 +350,26 @@ void test_sd_states() {
   expectField(build(in, 2), "SD FREE", "--", Level::NONE);       // no free space shown with no card
   in.sd = SdState::ARMED;     expectField(build(in, 2), "SD CARD", "READY", Level::INFO);
   in.sd = SdState::FULL;      expectField(build(in, 2), "SD CARD", "FULL", Level::BAD);
+}
+
+void test_trip_label_shortens_the_path() {
+  char o[16];
+  dashTripLabel("/2026-12-21_trip1.bin", o, sizeof o);  TEST_ASSERT_EQUAL_STRING("12-21_trip1", o);
+  dashTripLabel("/trip_0001.bin", o, sizeof o);         TEST_ASSERT_EQUAL_STRING("trip_0001", o);
+  dashTripLabel("", o, sizeof o);                       TEST_ASSERT_EQUAL_STRING("", o);
+  dashTripLabel(nullptr, o, sizeof o);                  TEST_ASSERT_EQUAL_STRING("", o);
+  char small[6];
+  dashTripLabel("/2026-12-21_trip1.bin", small, sizeof small);
+  TEST_ASSERT_EQUAL(5, strlen(small));                                       // cut to fit, still terminated
+}
+
+void test_trip_file_row_shows_the_file_only_while_logging() {
+  DashInput in = healthy();
+  dashTripLabel("/2026-12-21_trip1.bin", in.sdFile, sizeof in.sdFile);
+  in.sd = SdState::LOGGING; expectField(build(in, 2), "TRIP FILE", "12-21_trip1", Level::OK);
+  in.sd = SdState::ARMED;   expectField(build(in, 2), "TRIP FILE", "--", Level::NONE);
+  in.sd = SdState::LOGGING; in.sdFile[0] = '\0';
+  expectField(build(in, 2), "TRIP FILE", "--", Level::NONE);                 // LOGGING with no name is visible as "--"
 }
 
 void test_sd_free_formatting_and_levels() {
@@ -721,5 +741,7 @@ int main() {
   RUN_TEST(test_codes_page_text_fits_and_is_terminated);
   RUN_TEST(test_footer_cel_follows_the_light);
   RUN_TEST(test_footer_cel_survives_millis_wraparound);
+  RUN_TEST(test_trip_label_shortens_the_path);
+  RUN_TEST(test_trip_file_row_shows_the_file_only_while_logging);
   return UNITY_END();
 }

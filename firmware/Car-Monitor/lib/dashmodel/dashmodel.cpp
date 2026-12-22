@@ -270,6 +270,22 @@ const char* dashBootText(uint8_t reason, Level& level) {
   }
 }
 
+void dashTripLabel(const char* path, char* out, size_t cap) {
+  if (!cap) return;
+  out[0] = '\0';
+  if (!path) return;
+  if (path[0] == '/') path++;
+  // drop a leading "YYYY-" (four digits and a dash)
+  if (path[0] >= '0' && path[0] <= '9' && path[1] >= '0' && path[1] <= '9' && path[2] >= '0' && path[2] <= '9' &&
+      path[3] >= '0' && path[3] <= '9' && path[4] == '-')
+    path += 5;
+  size_t n = strlen(path);
+  if (n >= 4 && strcmp(path + n - 4, ".bin") == 0) n -= 4;
+  if (n >= cap) n = cap - 1;
+  memcpy(out, path, n);
+  out[n] = '\0';
+}
+
 static void pageSystem(const DashInput& in, uint32_t now, DashPage& p) {
   (void)now;
   p.title = "SYSTEM";
@@ -280,6 +296,9 @@ static void pageSystem(const DashInput& in, uint32_t now, DashPage& p) {
     case SdState::LOGGING:   setText(f, "LOGGING", Level::OK); break;
     case SdState::FULL:      setText(f, "FULL", Level::BAD); break;
   }
+
+  f = add(p, "TRIP FILE", "");                              // which file this drive is going into
+  if (in.sd == SdState::LOGGING && in.sdFile[0]) setText(f, in.sdFile, Level::OK);
 
   f = add(p, "SD FREE", "");
   if (in.sd != SdState::UNMOUNTED && in.sdFreeKnown) {

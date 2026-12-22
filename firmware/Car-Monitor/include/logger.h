@@ -40,6 +40,7 @@ void loggerLogFreeze(const FreezeRecord& f, uint32_t tMs);
 void loggerForgetCodes();
 
 SdState  loggerState();
+const char* loggerPath();                // the trip file being written ("" when none)
 uint32_t loggerRecords();                // records written into the log (or buffered for it)
 uint32_t loggerDropped();                // records lost because the card was unavailable or a write failed
 uint32_t loggerWriteErrors();

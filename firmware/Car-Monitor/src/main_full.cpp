@@ -107,6 +107,7 @@ static void updateDash(uint32_t now, GpsStatus gst) {
   dash.sd = loggerState();
   dash.sdFreeKnown = (dash.sd != SdState::UNMOUNTED);
   dash.sdFreeMb = loggerFreeMb();
+  dashTripLabel(loggerPath(), dash.sdFile, sizeof dash.sdFile);
 
   float mph = 0;
   bool speedOk = dashSpeedMph(dash, now, mph);
