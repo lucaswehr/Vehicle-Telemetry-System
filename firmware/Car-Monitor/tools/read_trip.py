@@ -165,7 +165,7 @@ def parse(data: bytes):
     """Walk the file. Returns (records, stats). Bad data costs one byte, then we resync."""
     stats = dict(version=None, header_ok=False, records=0, crc_failures=0,
                  bytes_skipped=0, unknown_types=0, seq_gaps=0, seq_missing=0,
-                 time_gaps=0, time_gap_ms=0, truncated_tail=0, bad_obd=0, bad_dtc=0, bad_freeze=0, gaps=[])
+                 time_gaps=0, time_gap_ms=0, truncated_tail=0, zero_padding=0, bad_obd=0, bad_dtc=0, bad_freeze=0, gaps=[])
     if data[:4] != b"TLOG" or len(data) < 5:
         return [], stats
     stats["header_ok"] = True
@@ -173,6 +173,7 @@ def parse(data: bytes):
 
     recs = []
     i = 5
+    last_good_end, crc_at, skip_at = 5, 0, 0      # where the last good record ended, and the counts at that point
     expect_seq = None
     last_t = None
     n = len(data)
@@ -275,6 +276,17 @@ def parse(data: bytes):
         recs.append(rec)
         stats["records"] += 1
         i += total
+        last_good_end, crc_at, skip_at = i, stats["crc_failures"], stats["bytes_skipped"]
+
+    # How the file ends. The car cuts the power with the file open, and a recovered file (chkdsk) is rounded up to
+    # whole card blocks, so the end is normally: zero or one half-written record, then zeros. That is the power cut,
+    # not damage, so it is reported on its own and not as a CRC failure or as skipped data.
+    tail = data[last_good_end:]
+    core = tail.rstrip(b"\0")
+    if len(core) <= HEADER_LEN + MAX_PAYLOAD + 2 and (not core or core[0] == MAGIC):
+        stats["crc_failures"], stats["bytes_skipped"] = crc_at, skip_at
+        stats["truncated_tail"] = len(core)
+        stats["zero_padding"] = len(tail) - len(core)
     return recs, stats
 
 
@@ -400,6 +412,8 @@ def summarize(path, recs, st, show_gaps=False):
             print(line)
     if st["truncated_tail"]:
         print(f"  truncated last record: {st['truncated_tail']} bytes (power cut mid-write)")
+    if st["zero_padding"]:
+        print(f"  unused space at end:   {st['zero_padding']} bytes (card block rounding, not data)")
     if st["unknown_types"]:
         print(f"  unknown record types: {st['unknown_types']}")
     if st["bad_obd"]:

@@ -375,12 +375,13 @@ function haversineM(lat1, lon1, lat2, lon2) {
 function parseTrip(buf) {
   const d = new Uint8Array(buf), dv = new DataView(buf), n = d.length;
   const st = { version: null, headerOk: false, records: 0, crcFailures: 0, bytesSkipped: 0, unknownTypes: 0,
-    seqGaps: 0, seqMissing: 0, timeGaps: 0, timeGapMs: 0, truncatedTail: 0, badObd: 0, badDtc: 0, badFreeze: 0, gaps: [] };
+    seqGaps: 0, seqMissing: 0, timeGaps: 0, timeGapMs: 0, truncatedTail: 0, zeroPadding: 0, badObd: 0, badDtc: 0, badFreeze: 0, gaps: [] };
   const out = { gps: [], obd: [], boots: [], health: [], perf: [], dtc: [], freeze: [], stats: st, bytes: n };
   if (n < 5 || d[0] !== 0x54 || d[1] !== 0x4C || d[2] !== 0x4F || d[3] !== 0x47) return out;
   st.headerOk = true; st.version = d[4];
 
   let i = 5, expectSeq = null, lastT = null, lastDesc = '', pendingGap = null;
+  let lastGoodEnd = 5, crcAt = 0, skipAt = 0;      // where the last good record ended, and the counts at that point
   while (i < n) {
     if (d[i] !== TLOG.MAGIC) { st.bytesSkipped++; i++; continue; }
     if (n - i < TLOG.HEADER) { st.truncatedTail = n - i; break; }
@@ -472,6 +473,17 @@ function parseTrip(buf) {
     if (!atOpen) { lastT = tms; lastDesc = desc; }
     st.records++;
     i += total;
+    lastGoodEnd = i; crcAt = st.crcFailures; skipAt = st.bytesSkipped;
+  }
+  // How the file ends. The car cuts the power with the file open, and a recovered file (chkdsk) is rounded up to whole
+  // card blocks, so the end is normally: zero or one half-written record, then zeros. That is the power cut, not
+  // damage, so it is reported on its own and not as a CRC failure or as skipped data.
+  let coreEnd = n;
+  while (coreEnd > lastGoodEnd && d[coreEnd - 1] === 0) coreEnd--;
+  const core = coreEnd - lastGoodEnd;
+  if (core <= TLOG.HEADER + TLOG.MAX_PAYLOAD + 2 && (core === 0 || d[lastGoodEnd] === TLOG.MAGIC)) {
+    st.crcFailures = crcAt; st.bytesSkipped = skipAt;
+    st.truncatedTail = core; st.zeroPadding = n - coreEnd;
   }
   return out;
 }
@@ -709,7 +721,7 @@ function renderList() {
     const chips = el('span', 'chips'), s = t.p.stats;
     if (t.demo) chips.append(el('span', 'chip demo', 'demo, made-up data'));
     if (s.crcFailures) chips.append(el('span', 'chip bad', `${s.crcFailures} CRC errors`));
-    else if (s.seqMissing || s.truncatedTail) chips.append(el('span', 'chip warn', 'data missing'));
+    else if (s.seqMissing) chips.append(el('span', 'chip warn', 'data missing'));
     else chips.append(el('span', 'chip good', 'verified'));
     if (s.timeGaps) chips.append(el('span', 'chip warn', `${s.timeGaps} stalls`));
     if (!D.good.length) chips.append(el('span', 'chip', 'no GPS fix'));
@@ -743,7 +755,7 @@ function renderTrip() {
   buildSeries();                       // the tiles below use the fuel figures it works out
   // integrity strip
   const strip = $('integrity'); strip.className = 'integrity'; strip.textContent = '';
-  const bad = s.crcFailures > 0, warn = s.seqMissing > 0 || s.truncatedTail > 0 || s.unknownTypes > 0 || s.badObd > 0 || s.badDtc > 0 || s.badFreeze > 0;
+  const bad = s.crcFailures > 0, warn = s.seqMissing > 0 || s.unknownTypes > 0 || s.badObd > 0 || s.badDtc > 0 || s.badFreeze > 0;
   strip.classList.add(bad ? 'bad' : warn ? 'warn' : 'good');
   strip.append(el('span', 'dot'));
   const parts = [`${fmt(s.records)} records`, `${s.crcFailures} CRC failures`, `${s.seqMissing} missing`];
@@ -1212,6 +1224,7 @@ function renderIntegrity() {
     ['CRC failures', fmt(s.crcFailures)], ['Bytes skipped', fmt(s.bytesSkipped)],
     ['Missing records', fmt(s.seqMissing)], ['Sequence breaks', fmt(s.seqGaps)],
     ['Cut-off last record', s.truncatedTail ? `${s.truncatedTail} bytes (power cut mid-write)` : 'none'],
+    ['Unused space at end', s.zeroPadding ? `${fmt(s.zeroPadding)} bytes (card block rounding, not data)` : 'none'],
     ['Unknown record types', fmt(s.unknownTypes)], ['OBD records with impossible contents', fmt(s.badObd)],
     ['Trouble code records with impossible contents', fmt(s.badDtc)],
     ['Freeze frame records with impossible contents', fmt(s.badFreeze)]])));
