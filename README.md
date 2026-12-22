@@ -34,7 +34,7 @@ Rule for this README: a feature is only marked done once it works, and every pha
 
 ## What works today
 
-**Logging.** Every record goes into a binary log on the SD card: header, sequence number, timestamp, payload, and CRC-16. Record types are GPS, OBD-II readings, boot (with reset reason), health, a once-a-second performance record, trouble-code reports (the check engine light plus the stored and pending codes, written at the start of each trip and whenever they change), and freeze frames (what the engine was doing when a stored code was set, read once per new code). A pre-roll ring buffer keeps the moments before a trip starts, and a trip file only opens when the GPS has a fix and the car is moving over 5 mph. Data is written in 512-byte blocks flushed once a second, so a power cut loses seconds, not a trip. The SD card handling has explicit states (unmounted, armed, logging, full) with retry backoff and automatic cleanup of the oldest trips when space runs low.
+**Logging.** Every record goes into a binary log on the SD card: header, sequence number, timestamp, payload, and CRC-16. Record types are GPS, OBD-II readings, boot (with reset reason), health, a once-a-second performance record, trouble-code reports (the check engine light plus the stored and pending codes, written at the start of each trip and whenever they change), and freeze frames (what the engine was doing when a stored code was set, read once per new code). A pre-roll ring buffer keeps the moments before a trip starts, and a trip file only opens when the GPS has a fix and the car is moving over 5 mph. Data is written in 512-byte blocks flushed once a second, and the open trip file is closed and reopened every 5 seconds so the card records its name and size. (That second part was added after a real failure: on Dec 21 a power cut left two full trips on the card with no file entries, so Windows showed nothing. See Known limitations.) The SD card handling has explicit states (unmounted, armed, logging, full) with retry backoff and automatic cleanup of the oldest trips when space runs low.
 
 **Engine data.** The ELM327 connects over Classic Bluetooth in its own FreeRTOS task. It reads coolant temperature, RPM, speed, engine load, fuel trims, manifold pressure, intake air temperature, throttle, airflow (MAF), and battery voltage, reconnects with backoff, and detects when the car is switched off. It also reads the check engine light every 10 seconds and the stored and pending trouble codes at key-on and whenever the light or the car's code count changes. A failed read is never treated as "no codes". This part passes its unit tests but has not been verified on the Taurus yet.
 
@@ -64,9 +64,29 @@ From a real drive on Dec 5 (14 min 46 s, 7.9 miles):
 
 Earlier bench results, including pulling the SD card mid-trip, are in `firmware/Car-Monitor/docs/baseline_results.md`.
 
+## How this is built and checked
+
+I build this with an AI assistant (Claude) and treat everything it writes as unverified until it passes checks I can see. What I do, and what I do not do:
+
+**How I direct it.** I set the rules before it touches code, and they hold for every change: it explains what it is about to add before it adds it; hardware-independent logic goes in `lib/` with a native unit test; the baseline `esp32dev` build stays untouched; status in this README is only marked done once it works on the car; and I make all git commits myself. I also decide the design questions (for example, trouble codes are logged for later and shown on the screen, but freeze frames are logging-only).
+
+**How I verify it, in layers.**
+1. **Unit tests.** 351 Unity tests in 18 suites run on the PC with `pio test -e native`. Parsers, the log format, the SD state machine, the trip trigger, the trouble-code decoder and the screen model are all tested without hardware.
+2. **CI.** GitHub Actions runs those tests and builds both firmware environments on every push to `main` and every pull request, on a clean machine with the platform version pinned.
+3. **Bench tests.** The `f` key plays pretend cars through the real parsers, logger and screen. Earlier bench results, including pulling the SD card mid-trip, are in `firmware/Car-Monitor/docs/baseline_results.md`.
+4. **Real drives.** I measure loop timing, flush times, memory and data quality from actual trips, and check each trip with `tools/read_trip.py` (CRC failures, missing records, logging stalls).
+5. **Deployment.** The trip viewer is a single HTML page. A workflow publishes it to GitHub Pages when it changes on `main`.
+
+**Where this caught real problems.**
+- CI failed on a unit test that used `snprintf` without including `<stdio.h>`. My local compile had hidden it; a clean machine did not.
+- Dec 21: after a 2-hour drive the SD card showed no trip. The data was on the card but the trip file's directory entry was never saved. I recovered both trips with `chkdsk`, confirmed them with the parser, and changed the logger to close and reopen the file every 5 seconds. That fix is tested against a simulated card, not yet in the car.
+
+Code that has only passed the PC tests is described as such in the status table and in Known limitations, not as working.
+
 ## Known limitations
 
 - The IMU is not wired, so there is no motion or event detection yet.
+- SD trip files were not being listed after a power cut (Dec 21, two trips, data recovered with `chkdsk`). The logger now closes and reopens the file every 5 seconds to prevent it. This is tested in simulation but not yet confirmed on a real drive.
 - The fuel economy figure is an estimate from the airflow sensor and is not calibrated against a real fill-up.
 - The car does not report fuel tank level over OBD-II, so the fuel page cannot show it.
 - The OBD-II task is not covered by the watchdog yet.
