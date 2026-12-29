@@ -187,6 +187,13 @@ Ideas if I come back to it:
 - Calibrate the fuel estimate with a real fill-up.
 - Drive more, collect logs, and fix what breaks.
 
+Here's a 3D design that Claude made:
+
+<img width="264" height="312" alt="image" src="https://github.com/user-attachments/assets/52c89949-4c27-4d25-a3b9-4269f3e23b0e" />
+<img width="264" height="312" alt="image" src="https://github.com/user-attachments/assets/c12d69d4-2e1b-46f6-b72c-58dcafe16d21" />
+
+
+
 **Done when:** It runs through many real trips without losing data.
 
 ### Finish Phase 12: Write-Up
