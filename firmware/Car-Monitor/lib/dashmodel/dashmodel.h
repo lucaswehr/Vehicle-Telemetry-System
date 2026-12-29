@@ -96,6 +96,7 @@ struct DashInput {
   bool      sdFreeKnown = false;
   uint32_t  sdFreeMb = 0;
   char      sdFile[16] = {0};       // short name of the trip file being written (see dashTripLabel); "" if none
+  bool      sdTripEnded = false;    // the last trip file was closed because the car parked (shown on the TRIP FILE row)
   ElmLink   elm = ElmLink::OFF;
   bool      cityKnown = false;
   char      city[24] = {0};

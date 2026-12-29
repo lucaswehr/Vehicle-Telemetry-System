@@ -9,6 +9,10 @@
 // file of this run, so read_trip.py can say why each file begins.
 void loggerSetBootReason(uint8_t reason);
 
+// The OBD adapter's link is in KEY_OFF (the car stopped answering). Call every loop from main. A trip file is closed
+// when the car has been still with the key off for a couple of minutes, or still for 15 minutes (lib/tripend).
+void loggerSetKeyOff(bool keyOff);
+
 bool loggerInit();                       // tries to mount once; returns true if logging started
 void loggerUpdate(const GpsFix& fix, GpsStatus st, uint32_t fixCount);
 // State: ARMED = card ready, waiting for the car to move (no file yet); LOGGING = trip file open;
@@ -40,6 +44,7 @@ void loggerLogFreeze(const FreezeRecord& f, uint32_t tMs);
 void loggerForgetCodes();
 
 SdState  loggerState();
+bool loggerTripEnded();                 // true from the moment a trip file was closed because the car parked until the next file opens
 const char* loggerPath();                // the trip file being written ("" when none)
 uint32_t loggerRecords();                // records written into the log (or buffered for it)
 uint32_t loggerDropped();                // records lost because the card was unavailable or a write failed

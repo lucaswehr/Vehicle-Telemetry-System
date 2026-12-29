@@ -53,6 +53,10 @@ bool sdCommitDue(uint32_t lastCommitMs, uint32_t nowMs);
 // call caused that (caller should close everything and SD.end()). Ignored unless LOGGING.
 bool sdOnFileLost(SdHealth& h, uint32_t nowMs);
 
+// The trip is over (the car parked): the file has been closed. LOGGING -> ARMED, waiting for the next drive.
+// Returns true when this call changed the state; ignored in any other state.
+bool sdOnTripEnd(SdHealth& h);
+
 // The card is out of space: stop logging until the next power-up.
 void sdOnFull(SdHealth& h);
 

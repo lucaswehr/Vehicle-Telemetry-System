@@ -299,6 +299,7 @@ static void pageSystem(const DashInput& in, uint32_t now, DashPage& p) {
 
   f = add(p, "TRIP FILE", "");                              // which file this drive is going into
   if (in.sd == SdState::LOGGING && in.sdFile[0]) setText(f, in.sdFile, Level::OK);
+  else if (in.sd == SdState::ARMED && in.sdTripEnded) setText(f, "TRIP ENDED", Level::INFO);   // closed because the car parked
 
   f = add(p, "SD FREE", "");
   if (in.sd != SdState::UNMOUNTED && in.sdFreeKnown) {

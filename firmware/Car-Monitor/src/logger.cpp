@@ -11,6 +11,7 @@
 #include "sdstate.h"
 #include "metrics.h"
 #include "movetrigger.h"
+#include "tripend.h"
 #include "preroll.h"
 
 static const int SD_CS_PIN = 5;
@@ -44,6 +45,9 @@ static char     path[40] = "";
 static SdHealth health;
 static SdSpace  space;
 static MoveTrigger trigger;                  // start of drive, from the GPS speed
+static TripEnd  tripEnd;                     // end of drive: the car parked (see lib/tripend)
+static bool     tripEnded = false;           // the last trip file was closed because the car parked
+static bool     keyOffNow = false;           // the OBD adapter's link is in KEY_OFF
 static const uint8_t PROBE_MAX = 4;          // the supported-PID answers (PIDs 00, 20, 40, 60)
 static ElmRecord probeRec[PROBE_MAX];
 static uint32_t  probeT[PROBE_MAX];
@@ -91,6 +95,7 @@ static void dropCard() {
   pendingRecs = 0;
   triggerReset(trigger);
   preRollClear(preroll);
+  tripEnded = false;                         // a lost card is not a finished trip
   Serial.println("SD: card lost, will retry");
 }
 
@@ -289,6 +294,25 @@ static bool openTripFile(const GpsFix& fix) {
   return true;
 }
 
+// The drive is over: write what is buffered, close the file and go back to waiting for the next drive.
+// Without this the file stays open and the logger keeps writing a parked car's GPS records until the power is cut.
+static void endTrip(const char* why) {
+  if (health.state != SdState::LOGGING) return;
+  bool ok = flushBuf();
+  if (!ok) { dropped += pendingRecs; records -= pendingRecs; }
+  used = 0;
+  pendingRecs = 0;
+  if (file) file.close();
+  char done[40];
+  strncpy(done, path, sizeof done - 1);
+  done[sizeof done - 1] = '\0';
+  sdOnTripEnd(health);
+  tripEnded = true;
+  triggerReset(trigger);
+  preRollClear(preroll);
+  bootLog("trip ended (%s): %s%s", why, done, ok ? "" : ", last write failed");
+}
+
 // Opens the trip file and moves the state machine on.
 static void startTrip(const GpsFix& fix) {
   bool ok = openTripFile(fix);
@@ -297,6 +321,9 @@ static void startTrip(const GpsFix& fix) {
     dropCard();                              // could not create the file: release the card and retry the mount
   } else if (spaceIsFull(space)) {
     stopFull();
+  } else {
+    tripEndStart(tripEnd, millis(), keyOffNow);
+    tripEnded = false;
   }
 }
 
@@ -310,6 +337,8 @@ static void appendLive(const uint8_t* rec, size_t n) {
   pendingRecs++;
   records++;
 }
+
+void loggerSetKeyOff(bool keyOff) { keyOffNow = keyOff; }
 
 void loggerSetBootReason(uint8_t reason) {
   bootReason = reason;
@@ -360,6 +389,12 @@ void loggerUpdate(const GpsFix& fix, GpsStatus st, uint32_t fixCount) {
       g.speedCentiMph = 0;
       g.altDeciM = 0;
       g.headingDeci = 0;
+    }
+
+    // The drive is over once the car has parked (not in the bench build, where nothing ever moves).
+    if (health.state == SdState::LOGGING && !START_WITHOUT_MOVEMENT) {
+      bool mv = tripIsMoving(good, fix.speedMph, keyOffNow);
+      if (tripEndUpdate(tripEnd, millis(), mv, keyOffNow)) endTrip(keyOffNow ? "parked, key off" : "parked, still 15 min");
     }
 
     uint8_t rec[LOG_MAX_RECORD];
@@ -479,6 +514,7 @@ void loggerLogPerf(const PerfRecord& p, uint32_t tMs) {
 }
 
 SdState  loggerState()         { return health.state; }
+bool loggerTripEnded()          { return tripEnded; }
 const char* loggerPath()       { return health.state == SdState::LOGGING ? path : ""; }
 uint32_t loggerRecords()       { return records; }
 uint32_t loggerDropped()       { return dropped; }

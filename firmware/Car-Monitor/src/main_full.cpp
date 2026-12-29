@@ -75,6 +75,7 @@ static void updateDash(uint32_t now, GpsStatus gst) {
   dash.volts = s.volts;
   dash.mafGps = s.mafGps;
   dash.elm = s.link;
+  loggerSetKeyOff(s.link == ElmLink::KEY_OFF);         // lets the logger close the trip file once the car has parked
 
   ElmDtcState ds;                                      // check engine light and trouble codes
   elmGetDtcState(ds);
@@ -108,6 +109,7 @@ static void updateDash(uint32_t now, GpsStatus gst) {
   dash.sdFreeKnown = (dash.sd != SdState::UNMOUNTED);
   dash.sdFreeMb = loggerFreeMb();
   dashTripLabel(loggerPath(), dash.sdFile, sizeof dash.sdFile);
+  dash.sdTripEnded = loggerTripEnded();
 
   float mph = 0;
   bool speedOk = dashSpeedMph(dash, now, mph);

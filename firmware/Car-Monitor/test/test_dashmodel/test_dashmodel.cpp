@@ -372,6 +372,19 @@ void test_trip_file_row_shows_the_file_only_while_logging() {
   expectField(build(in, 2), "TRIP FILE", "--", Level::NONE);                 // LOGGING with no name is visible as "--"
 }
 
+void test_trip_file_row_says_trip_ended_after_the_car_parked() {
+  DashInput in = healthy();
+  in.sd = SdState::ARMED; in.sdTripEnded = true;
+  expectField(build(in, 2), "TRIP FILE", "TRIP ENDED", Level::INFO);
+  in.sd = SdState::LOGGING; in.sdTripEnded = true;                            // a new file is open: show its name, not the old message
+  dashTripLabel("/2026-12-21_trip2.bin", in.sdFile, sizeof in.sdFile);
+  expectField(build(in, 2), "TRIP FILE", "12-21_trip2", Level::OK);
+  in.sd = SdState::UNMOUNTED; in.sdTripEnded = true;                          // card trouble: no message
+  expectField(build(in, 2), "TRIP FILE", "--", Level::NONE);
+  in.sd = SdState::ARMED; in.sdTripEnded = false;                             // waiting at start-up: nothing ended yet
+  expectField(build(in, 2), "TRIP FILE", "--", Level::NONE);
+}
+
 void test_sd_free_formatting_and_levels() {
   DashInput in = healthy();
   in.sdFreeMb = 512;  expectField(build(in, 2), "SD FREE", "512 MB", Level::OK);
@@ -743,5 +756,6 @@ int main() {
   RUN_TEST(test_footer_cel_survives_millis_wraparound);
   RUN_TEST(test_trip_label_shortens_the_path);
   RUN_TEST(test_trip_file_row_shows_the_file_only_while_logging);
+  RUN_TEST(test_trip_file_row_says_trip_ended_after_the_car_parked);
   return UNITY_END();
 }

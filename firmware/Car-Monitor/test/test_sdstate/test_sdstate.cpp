@@ -155,6 +155,22 @@ void test_write_result_ignored_when_unmounted() {
   TEST_ASSERT_EQUAL_UINT8(0, h.consecutiveWriteFails);
 }
 
+void test_trip_end_goes_back_to_armed_only_while_logging() {
+  SdHealth h;
+  h.state = SdState::LOGGING;
+  h.consecutiveWriteFails = 2;
+  TEST_ASSERT_TRUE(sdOnTripEnd(h));
+  TEST_ASSERT_EQUAL(SdState::ARMED, h.state);
+  TEST_ASSERT_EQUAL(0, h.consecutiveWriteFails);
+  TEST_ASSERT_FALSE(sdOnTripEnd(h));                   // already ARMED
+  h.state = SdState::UNMOUNTED;
+  TEST_ASSERT_FALSE(sdOnTripEnd(h));
+  TEST_ASSERT_EQUAL(SdState::UNMOUNTED, h.state);
+  h.state = SdState::FULL;
+  TEST_ASSERT_FALSE(sdOnTripEnd(h));
+  TEST_ASSERT_EQUAL(SdState::FULL, h.state);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_starts_unmounted_and_retries_immediately);
@@ -176,5 +192,6 @@ int main() {
   RUN_TEST(test_commit_is_due_every_five_seconds);
   RUN_TEST(test_commit_timing_survives_millis_wraparound);
   RUN_TEST(test_losing_the_file_drops_to_unmounted_only_while_logging);
+  RUN_TEST(test_trip_end_goes_back_to_armed_only_while_logging);
   return UNITY_END();
 }

@@ -58,6 +58,13 @@ bool sdOnFileLost(SdHealth& h, uint32_t nowMs) {
   return true;
 }
 
+bool sdOnTripEnd(SdHealth& h) {
+  if (h.state != SdState::LOGGING) return false;
+  h.state = SdState::ARMED;
+  h.consecutiveWriteFails = 0;
+  return true;
+}
+
 void sdOnFull(SdHealth& h) { h.state = SdState::FULL; }
 
 void spaceInit(SdSpace& s, uint64_t freeBytes) { s.freeBytes = freeBytes; }
