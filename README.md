@@ -10,7 +10,7 @@
 
 An ESP32-based device for a 2001 Ford Taurus that reads GPS and engine data, logs it reliably, and shows the useful parts on a small display. The product is the car monitor, but the point of the project is the firmware engineering underneath it.
 
-Hardware: ESP32 DevKit V1, NEO-7M GPS, ELM327 Bluetooth OBD-II adapter, microSD module, 3.5" ST7796 display with FT6336U touch. An MPU6050 IMU is planned but not wired yet.
+Hardware: ESP32 DevKit V1, NEO-7M GPS, ELM327 Bluetooth OBD-II adapter, microSD module, 3.5" ST7796 display with FT6336U touch. An MPU6050 IMU is not wired and is not a priority: I will add it after all the other phases are done.
 
 Rule for this README: a feature is only marked done once it works, and every phase ends with measured results.
 
@@ -18,19 +18,19 @@ Rule for this README: a feature is only marked done once it works, and every pha
 
 | Phase | Status | Where it stands |
 |---|---|---|
-| 1. Sensors and the ELM327 check | Mostly done | ELM327 talks to the Taurus, GPS works. IMU not wired. |
-| 2. Drivers and parsing | Mostly done | NMEA parser with checksums, GPS at 5 Hz. IMU drivers to do. |
+| 1. Sensors and the ELM327 check | Done | ELM327 talks to the Taurus and GPS works. IMU is last (see below). |
+| 2. Drivers and parsing | Done | NMEA parser with checksums, GPS at 5 Hz. |
 | 3. Task architecture | Partly done | OBD-II runs in its own task; the rest runs in one loop. Timing measured. |
 | 4. Logging and log format | Done (core) | Binary format with CRC, SD logging, Python parser, web trip viewer. |
-| 5. Events and trip data | Partly done | Pre-roll buffer, trip start trigger, fuel estimate. IMU events to do. |
+| 5. Events and trip data | Partly done | Pre-roll buffer, trip start trigger, fuel estimate. IMU events come last. |
 | 6. Fault handling | Partly done | Task watchdog, reset reason, SD removal tested. More fault tests to do. |
 | 7. Replay mode | To do | Not started. |
 | 8. ELM327 engine data | Done (core) | Live OBD-II readings with reconnect. Check engine light and trouble codes are read, logged and shown on a CODES page, with a freeze frame (the engine's readings when a code was stored) logged: written and unit-tested, not yet verified in the car. Clearing codes and extra readings to do. |
 | 9. Display | Done (core) | Five pages, touch navigation. Auto-dim to do. |
-| 10. Power and parked-drain alarm | To do | Not started. |
+| 10. Power and parked-drain alarm | On hold | The power socket stays on when parked, so the device may drain the battery. WiFi alerts hit 5 GHz-only WiFi at one home and unknown range from the car, and cellular costs money. Feasibility not settled. |
 | 11. Install and final testing | In progress | Real drives logged. More trips needed. |
 | 12. Write-up | In progress | Measured results below. Diagram, wiring and format spec to do. |
-| 13. ML analysis | In progress | Planned: a fuel-use model trained on logged trips. |
+| 13. ML analysis | Planned | Airflow-based fuel meter and trip summaries from logged drives. Nothing trained yet. |
 
 ## What works today
 
@@ -85,25 +85,28 @@ Code that has only passed the PC tests is described as such in the status table 
 
 ## Known limitations
 
-- The IMU is not wired, so there is no motion or event detection yet.
+- There is no motion or event detection yet: the IMU is not wired and is the last thing on the list.
+- On Dec 22 to 23, 4 of 10 trips had long stretches with no GPS fix, and there were brownout and watchdog resets. In the no-fix stretches the module reported about 0 satellites (7 to 8 when fixed), while the OBD-II adapter voltage stayed at 12.3 to 14.4 V (about 10 V when cranking), so the car's battery was fine. I replaced the wire from the ESP32's 3V3 pin to the GPS VCC pin and replaced the micro-USB cable with a newer one, and the fix worked on the car. Two drives on Dec 26 after the fix (about 9.5 and 8 minutes, 2.8 and 3.0 miles): no brownout or watchdog resets (the only boot record in each file is the normal power-on), no sequence gaps or CRC failures, and adapter voltage 13.1 to 14.4 V. GPS: trip 2 had no no-fix records at all (6 to 9 satellites). Trip 1 had 171 no-fix records out of 2868 (6%), the longest stretch 8.5 s, mostly near 0 satellites, and its best was 6 satellites. Before the fix, trips had stretches of 900 or more records (about 45 s) and one in three records could be no-fix. Two drives is a small sample, so I am calling this "looks fixed" and will count it as confirmed after more trips.
 - SD trip files were not being listed after a power cut (Dec 21, two trips, data recovered with `chkdsk`). The logger now closes and reopens the file every 5 seconds to prevent it. This is tested in simulation but not yet confirmed on a real drive.
 - The fuel economy figure is an estimate from the airflow sensor and is not calibrated against a real fill-up.
 - The car does not report fuel tank level over OBD-II, so the fuel page cannot show it.
 - The OBD-II task is not covered by the watchdog yet.
 - One logger update took 222.7 ms during the Dec 5 drive and I have not found the cause.
-- GPS reception is limited by the antenna position (6 satellites at best).
 
 ## To do next
 
 The phases below are not finished, so their original goals are kept. Parts that are already done are described above.
 
-### Finish Phase 1 and 2: the IMU
+### Last: the IMU (Phase 1, 2 and the event part of 5)
+
+Not a priority. I will do this after all the other phases are done.
 
 - Wire the MPU6050, find its address with an I2C scanner, and print raw acceleration and rotation.
 - Read the registers from the datasheet, convert to real units, and calibrate gyro bias.
 - Filter the data so tilt and acceleration are stable.
+- Then detect hard braking, hard acceleration, bumps and stops, with GPS location.
 
-**Done when:** Tilt and acceleration print as clean numbers.
+**Done when:** Tilt and acceleration print as clean numbers, and a hard stop in a parking lot shows up as a logged event with the right time and place.
 
 ### Finish Phase 3: Task architecture
 
@@ -118,17 +121,17 @@ The phases below are not finished, so their original goals are kept. Parts that 
 
 **Done when:** The recovered log passes the CRC and sequence check.
 
-### Finish Phase 5: Events and Trip Data
+### Finish Phase 5: Trip Data
 
-- Detect hard braking, hard acceleration, bumps, and stops from filtered IMU data, with GPS location.
-- Compute a smoothness score, plus 0 to 60 time (only on a closed course).
+- Compute trip summaries from the logs (distance, time, average and top speed, estimated fuel use).
+- Hard braking, hard acceleration and bump detection wait for the IMU, which comes last. GPS speed changes could stand in for hard braking and acceleration until then.
 
-**Done when:** A hard stop in a parking lot shows up as a logged event with the right time and place.
+**Done when:** Every trip shows a summary I can check against the log.
 
 ### Finish Phase 6: Fault Handling
 
 - Add the OBD-II task to the watchdog.
-- Add brownout handling.
+- Add brownout handling. The Dec 22 to 23 resets stopped after the cable and wire fix, so confirm that over more trips.
 - Run fault-injection tests for a dead sensor, a corrupted record, and an unplugged adapter, and list the results here.
 
 **Done when:** Every injected fault is detected, logged, and recovered from.
@@ -156,21 +159,31 @@ The phases below are not finished, so their original goals are kept. Parts that 
 
 **Done when:** The screen is comfortable to read in a dark car.
 
-### Phase 10: Power and Parked-Drain Alarm
+### Phase 10: Power and Parked-Drain Alarm (on hold)
 
-**Goal:** Warn me before the battery strands me, with a measured idle current.
+**Goal:** Warn me before the battery strands me. On hold because it may not be feasible.
 
-- Track battery voltage and trend, ignoring the first 15 to 30 minutes after shutoff.
-- Alert on low voltage or a steady parked drain.
-- Add deep sleep that wakes about once a minute, and store readings in RTC memory.
-- Measure idle current with a multimeter, then reduce it.
-- Optional hardware: pigtail plug, fuse, buck converter, and a voltage divider for direct measurement.
+What I have found so far:
 
-**Done when:** I have a before and after idle current number, and the alarm fires in a bench test.
+- **The car's power socket stays on with the key off** (tested). So the device keeps running when parked and could itself drain the battery. I have not yet measured how much current it draws or whether it ever goes to sleep.
+- **WiFi alerts have two problems.** The ESP32 only works on 2.4 GHz, and one of my homes has a 5 GHz-only network, so it cannot join it. And I do not know if the signal from inside the wooden box in the car reaches the router at home. Untested.
+- **Cellular is the only way to get alerts away from home, and it costs money.** About $40 to $50 for the module plus roughly $1 a month for a SIM, and coverage depends on the carrier's LTE-M network. That is a lot for one alert.
+- **Cheapest option:** log the parked voltage and show a warning on the screen at the next start. No network is needed, but it does not warn me while I am away from the car.
+
+Ideas if I come back to it:
+
+- Put the ESP32 into deep sleep when the car is off, wake about once a minute to read the voltage, and keep the readings in RTC memory.
+- Measure idle current with a multimeter in series, before and after. Check the ELM327 adapter too, since it also stays powered.
+- Test the home WiFi range from the car, and whether the router has a 2.4 GHz band I can turn on.
+
+**Done when:** I decide whether to keep it. If I keep it, I have a before and after idle current number.
 
 ### Finish Phase 11: Install and Final Testing
 
-- Mount the device so nothing moves, with the GPS antenna against the windshield.
+- Build the box (plywood, hangs from a vent phone holder) and mount it so nothing moves. The 3D design has a screen window, the GPS in a top plate, and panel-mount USB and microSD extensions in the bottom so the ports are flush. Not built yet, and all board and hole sizes in the model are guesses until I measure the real boards.
+- Test the GPS under the plywood top plate with scrap wood first.
+- Optional: a button to flip display pages (wired on the box, or a 433 MHz remote). Not decided.
+- Confirm over more trips that the no-fix stretches and resets stay gone, and test the GPS in its final position.
 - Calibrate the fuel estimate with a real fill-up.
 - Drive more, collect logs, and fix what breaks.
 
@@ -183,18 +196,23 @@ The phases below are not finished, so their original goals are kept. Parts that 
 
 **Done when:** Someone who has never seen the project can understand what I built and trust the numbers.
 
-### Phase 13: ML Analysis (In Progress)
+### Phase 13: ML Analysis (Planned)
 
-**Goal:** Use the logged drives to train a small model, and check honestly whether it beats a simple baseline.
+**Goal:** Use the logged drives to build a fuel meter, and check honestly whether a model beats a simple baseline.
+
+Why airflow: the car does not report fuel use, but the airflow sensor (MAF, in grams per second) divided by 14.7 is a good estimate of fuel burned. So airflow stands in for fuel.
+
+Data: airflow is only logged from Dec 3 onward. As of Dec 23 that is about 5.8 hours across about 16 trips (counted from the card backups; the script will report the exact number). Earlier trips have no airflow and are not usable.
 
 - Write a script that loads every trip with the existing parser into one table, one row per second (speed, RPM, throttle, engine load, coolant temperature, airflow).
-- Predict fuel use from the readings that do not include the airflow sensor, so the model has something real to learn.
-- Train a baseline first (linear regression), then a small PyTorch network. Split the data by whole trips, not by random rows, so the test is honest.
-- Report the error of both, and keep the simpler model if the network does not beat it.
-- Later, once the IMU is wired, add driving-behavior features and try spotting unusual engine readings.
+- Predict airflow from speed, RPM, throttle and coolant temperature, plus acceleration and lag features. Run it with and without engine load, since engine load is calculated from airflow and would leak the answer.
+- Baselines first (the mean, then linear regression), then a small model (gradient boosting, or a small PyTorch network). Test by holding out one whole trip at a time, not random rows.
+- Convert to fuel per trip, report the trip-level error range, and calibrate with real fill-ups.
+- Keep the simpler model if the bigger one does not beat it.
+- After that: a warm-up check (does the engine warm up like it did before?) and spotting airflow readings that differ from the prediction. Not before the fuel meter works.
 
-**Done when:** A table in this README compares the baseline and the network on trips the model has never seen, and states how many hours of driving were used.
+**Done when:** A table in this README compares the baselines and the model on trips it has never seen, with the number of hours used and the trip-level fuel error.
 
 ## Skills This Project Is Meant to Build
 
-C/C++ on a microcontroller, UART, SPI, and I2C, FreeRTOS tasks and queues, binary protocol and file format design, fault handling and watchdogs, Bluetooth client work, unit testing and CI, test tooling in Python, and data analysis with machine learning in PyTorch (planned).
+C/C++ on a microcontroller, UART, SPI, and I2C, FreeRTOS tasks and queues, binary protocol and file format design, fault handling and watchdogs, Bluetooth client work, unit testing and CI, test tooling in Python, and data analysis with machine learning (planned).
