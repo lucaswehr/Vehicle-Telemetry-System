@@ -32,7 +32,7 @@ REC_HEALTH = 5
 REC_PERF = 6
 REC_DTC = 7
 REC_FREEZE = 8
-GPS_RX_BUFFER = 1024    # size of the firmware's GPS serial buffer (gps.h), to judge gps_rx_peak against
+GPS_RX_BUFFER = 1024    # size of the firmware's GPS serial buffer (gps.h), to judge gps_rx_peak against. 1024 up to Dec 28, 4096 after: see --gps-buffer
 HEALTH_FMT = "<6I"
 HEALTH_LEN = struct.calcsize(HEALTH_FMT)  # 24
 HEALTH_KEYS = ("loop_us", "flush_us", "display_us", "dropped", "queue_drops", "free_heap")
@@ -472,13 +472,17 @@ def summarize(path, recs, st, show_gaps=False):
 
 
 def main():
+    global GPS_RX_BUFFER
     ap = argparse.ArgumentParser(description="Summarize a TLOG trip file")
     ap.add_argument("file")
     ap.add_argument("--csv", help="write GPS records to this CSV file")
     ap.add_argument("--obd-csv", help="write OBD records to this CSV file (one row per reading)")
+    ap.add_argument("--gps-buffer", type=int, default=GPS_RX_BUFFER, metavar="BYTES",
+                    help="size of the GPS receive buffer the firmware had when the file was recorded (1024 before the Dec 29 change, 4096 after)")
     ap.add_argument("--gaps", action="store_true", help="list every logging stall over 1 s and what was logged either side")
     ap.add_argument("--plot", action="store_true", help="plot the route and speed (needs matplotlib)")
     args = ap.parse_args()
+    GPS_RX_BUFFER = args.gps_buffer
 
     with open(args.file, "rb") as f:
         data = f.read()

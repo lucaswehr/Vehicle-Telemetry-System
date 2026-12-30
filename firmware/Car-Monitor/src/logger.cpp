@@ -1,9 +1,12 @@
 #include <Arduino.h>
 #include <SD.h>
+#include <atomic>
 #include <math.h>
 #include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "logger.h"
 #include "dtc.h"
 #include "logfmt.h"
@@ -13,6 +16,21 @@
 #include "movetrigger.h"
 #include "tripend.h"
 #include "preroll.h"
+#include "recring.h"
+#include "liveness.h"
+
+// Two tasks share this file, and each owns its own variables:
+//
+//   MAIN LOOP (the "producer"): turns GPS fixes and OBD readings into encoded records, decides when a drive starts
+//   and ends, and pushes everything into a ring buffer (lib/recring). It never touches the card, so a slow write
+//   cannot make it late for the GPS.
+//
+//   SD TASK (the "consumer"): the only code that touches the card. It pops messages off the ring and mounts the card,
+//   opens and closes trip files, writes and flushes, and keeps the directory entry saved. Whatever it takes to do
+//   that (a 700 ms file open, a 350 ms flush) only delays the SD task.
+//
+// What crosses between them: the ring (main to SD task), and a few std::atomic values the SD task publishes
+// (card state, counters, which trip file is open). Nothing else is shared.
 
 static const int SD_CS_PIN = 5;
 static const uint32_t SD_SPI_HZ = 4000000;   // use whichever speed passed your SD test
@@ -31,23 +49,56 @@ static const bool START_WITHOUT_MOVEMENT = false;
 #endif
 
 static_assert(LOG_MAX_RECORD <= PREROLL_SLOT_BYTES, "pre-roll slots must hold the largest record");
+static_assert(LOG_MAX_RECORD <= RECRING_MAX_PAYLOAD, "the ring must hold the largest record");
 
+// ---- The ring between the two tasks ------------------------------------------------------------------------------
+// About 15 seconds of log data at the measured ~520 bytes a second, and enough for the 100-record lead-in that is
+// pushed in one go when a drive starts. (Costs 8 KB of RAM.)
+static const uint32_t RING_BYTES = 8192;
+static uint8_t ringStore[RING_BYTES];
+static RecRing ring;
+enum : uint8_t { MSG_REC = 1, MSG_OPEN = 2, MSG_END = 3 };   // one encoded record / open a trip file / close it
+enum : uint8_t { END_KEY_OFF = 0, END_STILL = 1 };            // why the drive ended (for boot.log)
+
+// ---- Owned by the SD TASK (after loggerInit; the main loop must not touch these) ----------------------------------
 static File     file;
 static uint8_t  buf[512];
 static size_t   used = 0;
 static uint16_t pendingRecs = 0;             // records sitting in buf, not yet on the card
-static uint32_t seq = 0, lastFixCount = 0, lastFlushMs = 0, lastCommitMs = 0;
+static uint32_t lastFlushMs = 0, lastCommitMs = 0;
 static uint8_t  commitFails = 0;             // times the file could not be reopened after a close
 static bool     commitOff = false;           // after COMMIT_GIVE_UP failures, stop closing files (log as before)
 static const uint8_t COMMIT_GIVE_UP = 3;
-static uint32_t records = 0, dropped = 0, writeErrors = 0;
+static uint32_t records = 0, taskDropped = 0, writeErrors = 0;
 static char     path[40] = "";
 static SdHealth health;
 static SdSpace  space;
+static TaskHandle_t sdTaskHandle = nullptr;
+
+// Timing (microseconds), written by the SD task and read (and reset) by the main loop: guarded by a short lock.
+static Stat     flushWin, flushAll;
+static portMUX_TYPE statMux = portMUX_INITIALIZER_UNLOCKED;
+static std::atomic<uint32_t> mountMaxUs{0};
+
+// ---- Published by the SD task, read by the main loop ----------------------------------------------------------------
+static std::atomic<uint8_t>  pubState{(uint8_t)SdState::UNMOUNTED};
+static std::atomic<uint32_t> pubRecords{0}, pubDropped{0}, pubWriteErrors{0}, pubRemounts{0}, pubMountFailures{0}, pubFreeMb{0};
+static std::atomic<uint8_t>  pubOpenedSession{0};   // id of the drive whose file is open (0 = none yet)
+static std::atomic<uint8_t>  pubFailedSession{0};   // id of the drive whose file could not be opened
+static std::atomic<uint32_t> pubBeatMs{0};          // the SD task's heartbeat: millis() at the end of its latest pass
+
+// ---- Owned by the MAIN LOOP ---------------------------------------------------------------------------------------------
+static uint32_t seq = 0, lastFixCount = 0;
+static uint32_t mainDropped = 0;             // records lost because the ring was full, or no card while driving
 static MoveTrigger trigger;                  // start of drive, from the GPS speed
 static TripEnd  tripEnd;                     // end of drive: the car parked (see lib/tripend)
 static bool     tripEnded = false;           // the last trip file was closed because the car parked
 static bool     keyOffNow = false;           // the OBD adapter's link is in KEY_OFF
+static bool     session = false;             // a drive is in progress: records go into the ring, not the lead-in buffer
+static uint8_t  sessionId = 0;               // which drive (1..255, wraps), so the acknowledgements can be matched
+static bool     sessionHadBoot = false;      // the boot record went out with this drive's lead-in
+static bool     endPending = false;          // the drive is over but the END message has not fitted into the ring yet
+static uint8_t  endReason = END_STILL;
 static const uint8_t PROBE_MAX = 4;          // the supported-PID answers (PIDs 00, 20, 40, 60)
 static ElmRecord probeRec[PROBE_MAX];
 static uint32_t  probeT[PROBE_MAX];
@@ -62,9 +113,9 @@ static PreRoll  preroll;                     // the last few seconds, kept while
 static uint8_t  bootReason = BOOT_UNKNOWN;   // why the board restarted (see loggerSetBootReason)
 static bool     bootPending = false;         // not yet written to a trip file
 
-// Timing (microseconds). The window stat is reset each time main reads it; the total never is.
-static Stat     flushWin, flushAll;
-static uint32_t mountMaxUs = 0;
+// ======================================================================================================================
+//  SD TASK SIDE
+// ======================================================================================================================
 
 // A short text diary on the card (boot.log): one line per important event, so a missing trip can be explained
 // afterwards. It is opened, appended to and closed each time, and stops growing at 32 KB. Failures are ignored.
@@ -85,17 +136,32 @@ static void bootLog(const char* fmt, ...) {
   f.close();
 }
 
+// Copies the SD task's numbers where the main loop can read them. Called after every pass of the task.
+static void publish() {
+  pubRecords.store(records, std::memory_order_relaxed);
+  pubDropped.store(taskDropped, std::memory_order_relaxed);
+  pubWriteErrors.store(writeErrors, std::memory_order_relaxed);
+  pubRemounts.store(health.remounts, std::memory_order_relaxed);
+  pubMountFailures.store(health.mountFailures, std::memory_order_relaxed);
+  pubFreeMb.store((uint32_t)(space.freeBytes >> 20), std::memory_order_relaxed);
+  pubState.store((uint8_t)health.state, std::memory_order_release);   // last: the path above is complete by now
+}
+
+static void recordFlushTime(uint32_t dt) {
+  portENTER_CRITICAL(&statMux);
+  statRecord(flushWin, dt);
+  statRecord(flushAll, dt);
+  portEXIT_CRITICAL(&statMux);
+}
+
 // Close everything and release the card so a later SD.begin() starts from a clean state.
 static void dropCard() {
   if (file) file.close();
   SD.end();
   used = 0;
-  dropped += pendingRecs;                    // whatever was buffered is lost
+  taskDropped += pendingRecs;                // whatever was buffered is lost
   records -= pendingRecs;
   pendingRecs = 0;
-  triggerReset(trigger);
-  preRollClear(preroll);
-  tripEnded = false;                         // a lost card is not a finished trip
   Serial.println("SD: card lost, will retry");
 }
 
@@ -117,9 +183,7 @@ static bool flushBuf() {
   } else {
     writeErrors++;
   }
-  uint32_t dt = micros() - t0;
-  statRecord(flushWin, dt);
-  statRecord(flushAll, dt);
+  recordFlushTime(micros() - t0);
   return ok;
 }
 
@@ -133,9 +197,7 @@ static bool commitTripFile() {
   file.close();
   file = SD.open(path, FILE_APPEND);
   lastCommitMs = millis();
-  uint32_t dt = micros() - t0;
-  statRecord(flushWin, dt);                  // counted with the flushes: both are time the loop is stuck on the card
-  statRecord(flushAll, dt);
+  recordFlushTime(micros() - t0);            // counted with the flushes: both are time spent waiting on the card
   if (file) { commitFails = 0; return true; }
   if (++commitFails >= COMMIT_GIVE_UP) commitOff = true;   // a card that cannot reopen its own file: do not keep trying
   return false;
@@ -189,7 +251,7 @@ static bool timedMount() {
   uint32_t t0 = micros();
   bool ok = mountCard();
   uint32_t dt = micros() - t0;
-  if (dt > mountMaxUs) mountMaxUs = dt;
+  if (dt > mountMaxUs.load(std::memory_order_relaxed)) mountMaxUs.store(dt, std::memory_order_relaxed);
   return ok;
 }
 
@@ -221,7 +283,8 @@ static void chooseTripPath(char* out, size_t cap, const GpsFix& fix) {
   }
 }
 
-// Creates the trip file, writes the header and then the pre-roll (the last few seconds). Returns false on failure.
+// Creates the trip file and writes its header, then saves the file's name on the card. The lead-in (the last few
+// seconds before the drive started) and everything after it arrive as ordinary messages behind the OPEN message.
 static bool openTripFile(const GpsFix& fix) {
   char name[40];
   chooseTripPath(name, sizeof name, fix);
@@ -232,74 +295,41 @@ static bool openTripFile(const GpsFix& fix) {
 
   used = writeFileHeader(buf, sizeof buf);
   pendingRecs = 0;
-  for (uint8_t i = 0; i < preRollCount(preroll); i++) {
-    size_t n = 0;
-    const uint8_t* r = preRollGet(preroll, i, n);
-    if (used + n > sizeof buf && !flushBuf()) return false;
-    memcpy(buf + used, r, n);
-    used += n;
-    pendingRecs++;
-    records++;
-  }
-  if (bootPending) {                         // why this run started, once, right after the lead-in
-    uint8_t rec[LOG_MAX_RECORD];
-    BootRecord b = {bootReason};
-    size_t n = encodeBoot(b, seq++, millis(), rec, sizeof rec);
-    if (n) {
-      if (used + n > sizeof buf && !flushBuf()) return false;
-      memcpy(buf + used, rec, n);
-      used += n;
-      pendingRecs++;
-      records++;
-      bootPending = false;
-    }
-  }
-  for (uint8_t i = 0; i < probeN; i++) {     // which PIDs the car supports: in every file, so each one says it
-    uint8_t rec[LOG_MAX_RECORD];
-    size_t n = encodeElm(probeRec[i], seq++, probeT[i], rec, sizeof rec);
-    if (!n) continue;
-    if (used + n > sizeof buf && !flushBuf()) return false;
-    memcpy(buf + used, rec, n);
-    used += n;
-    pendingRecs++;
-    records++;
-  }
-  for (uint8_t i = 0; i < 2; i++) {          // the latest trouble-code reports, so each file says what the car reported
-    if (!dtcHave[i]) continue;
-    uint8_t rec[LOG_MAX_RECORD];
-    size_t n = encodeDtc(dtcLast[i], seq++, dtcLastT[i], rec, sizeof rec);
-    if (!n) continue;
-    if (used + n > sizeof buf && !flushBuf()) return false;
-    memcpy(buf + used, rec, n);
-    used += n;
-    pendingRecs++;
-    records++;
-  }
-  if (freezeHave) {
-    uint8_t rec[LOG_MAX_RECORD];
-    size_t n = encodeFreeze(freezeLast, seq++, freezeLastT, rec, sizeof rec);
-    if (n) {
-      if (used + n > sizeof buf && !flushBuf()) return false;
-      memcpy(buf + used, rec, n);
-      used += n;
-      pendingRecs++;
-      records++;
-    }
-  }
   if (!flushBuf()) return false;
   if (!commitTripFile()) return false;       // saves the name now, so the file is listed from the first second
-  preRollClear(preroll);
   Serial.printf("logging to %s\n", path);
   bootLog("trip file opened: %s", path);
   return true;
 }
 
-// The drive is over: write what is buffered, close the file and go back to waiting for the next drive.
+// OPEN message: create the file, move the state machine on, and tell the main loop how it went.
+static void handleOpen(uint8_t id, uint32_t utcDate, uint32_t utcTime) {
+  if (health.state != SdState::ARMED) {      // no card, or a file is somehow already open: nothing to open
+    publish();
+    pubFailedSession.store(id, std::memory_order_release);
+    return;
+  }
+  GpsFix fix;
+  fix.utcDate = utcDate;
+  fix.utcTime = utcTime;
+  bool ok = openTripFile(fix);
+  if (!ok) bootLog("trip file FAILED to open or write");
+  if (sdOnFileResult(health, ok, millis())) {
+    dropCard();                              // could not create the file: release the card and retry the mount
+  } else if (spaceIsFull(space)) {
+    stopFull();
+  }
+  publish();
+  if (ok && health.state == SdState::LOGGING) pubOpenedSession.store(id, std::memory_order_release);
+  else pubFailedSession.store(id, std::memory_order_release);
+}
+
+// END message: the drive is over. Write what is buffered, close the file and go back to waiting for the next drive.
 // Without this the file stays open and the logger keeps writing a parked car's GPS records until the power is cut.
-static void endTrip(const char* why) {
+static void handleEnd(uint8_t reason) {
   if (health.state != SdState::LOGGING) return;
   bool ok = flushBuf();
-  if (!ok) { dropped += pendingRecs; records -= pendingRecs; }
+  if (!ok) { taskDropped += pendingRecs; records -= pendingRecs; }
   used = 0;
   pendingRecs = 0;
   if (file) file.close();
@@ -307,35 +337,148 @@ static void endTrip(const char* why) {
   strncpy(done, path, sizeof done - 1);
   done[sizeof done - 1] = '\0';
   sdOnTripEnd(health);
-  tripEnded = true;
-  triggerReset(trigger);
-  preRollClear(preroll);
-  bootLog("trip ended (%s): %s%s", why, done, ok ? "" : ", last write failed");
+  bootLog("trip ended (%s): %s%s", reason == END_KEY_OFF ? "parked, key off" : "parked, still 15 min", done,
+          ok ? "" : ", last write failed");
 }
 
-// Opens the trip file and moves the state machine on.
-static void startTrip(const GpsFix& fix) {
-  bool ok = openTripFile(fix);
-  if (!ok) bootLog("trip file FAILED to open or write");
-  if (sdOnFileResult(health, ok, millis())) {
-    dropCard();                              // could not create the file: release the card and retry the mount
-  } else if (spaceIsFull(space)) {
-    stopFull();
-  } else {
-    tripEndStart(tripEnd, millis(), keyOffNow);
-    tripEnded = false;
-  }
-}
-
-// Adds one finished record to the open file's buffer (flushing first if it is full).
-static void appendLive(const uint8_t* rec, size_t n) {
-  if (health.state != SdState::LOGGING) return;
+// REC message: one finished record for the open file's buffer (flushing first if it is full).
+static void handleRecord(const uint8_t* rec, size_t n) {
+  if (health.state != SdState::LOGGING) { taskDropped++; return; }   // no open file (card lost, or the open failed)
   if (used + n > sizeof buf) noteFlush(flushBuf());
-  if (health.state != SdState::LOGGING || used + n > sizeof buf) { dropped++; return; }
+  if (health.state != SdState::LOGGING || used + n > sizeof buf) { taskDropped++; return; }
   memcpy(buf + used, rec, n);
   used += n;
   pendingRecs++;
   records++;
+}
+
+static void sdTask(void*) {
+  uint8_t kind, msg[RECRING_MAX_PAYLOAD];
+  size_t n;
+  for (;;) {
+    // 1. Card not available: retry with backoff. NOTE: SD.begin() blocks while it waits for a card. Only this task waits.
+    if (health.state == SdState::UNMOUNTED && sdShouldRetry(health, millis())) {
+      bool ok = timedMount();
+      sdOnMountResult(health, ok, millis());
+      if (ok) {
+        bootLog("SD: recovered (remount #%lu)", (unsigned long)health.remounts);
+        if (spaceIsFull(space)) stopFull();
+      }
+    }
+
+    // 2. Everything the main loop has sent since last time, in order.
+    for (int handled = 0; handled < 64 && recRingPop(ring, kind, msg, n); handled++) {
+      if (kind == MSG_REC) {
+        handleRecord(msg, n);
+      } else if (kind == MSG_OPEN && n == 9) {
+        uint32_t d, t;
+        memcpy(&d, msg + 1, 4);
+        memcpy(&t, msg + 5, 4);
+        handleOpen(msg[0], d, t);
+      } else if (kind == MSG_END && n == 2) {
+        handleEnd(msg[1]);
+      }
+    }
+
+    // 3. Flush at least once a second.
+    if (health.state == SdState::LOGGING && used > 0 && millis() - lastFlushMs >= 1000)
+      noteFlush(flushBuf());
+
+    // 4. Every few seconds, right after a flush, close and reopen the file so its directory entry is saved.
+    if (health.state == SdState::LOGGING && used == 0 && sdCommitDue(lastCommitMs, millis())) {
+      if (!commitTripFile() && sdOnFileLost(health, millis())) {
+        writeErrors++;
+        dropCard();                          // the file is gone: release the card and retry the mount
+      }
+    }
+
+    publish();
+    pubBeatMs.store(millis(), std::memory_order_release);   // "still alive" (see loggerTaskAlive)
+    vTaskDelay(pdMS_TO_TICKS(5));            // also lets the idle task run
+  }
+}
+
+// ======================================================================================================================
+//  MAIN LOOP SIDE
+// ======================================================================================================================
+
+static void pushRecord(const uint8_t* rec, size_t n) {
+  if (!recRingPush(ring, MSG_REC, rec, n)) mainDropped++;   // the SD task has fallen about 15 s behind
+}
+
+// A drive has started: ask the SD task to open a file, then send the lead-in and the things every file begins with.
+// If the file cannot be opened the SD task says so (pubFailedSession) and serviceSession() undoes this.
+static void startSession(const GpsFix& fix) {
+  uint8_t id = (uint8_t)(sessionId + 1);
+  if (id == 0) id = 1;
+  uint8_t open[9];
+  open[0] = id;
+  memcpy(open + 1, &fix.utcDate, 4);
+  memcpy(open + 5, &fix.utcTime, 4);
+  if (!recRingPush(ring, MSG_OPEN, open, sizeof open)) { mainDropped++; return; }
+  sessionId = id;
+  session = true;
+  tripEnded = false;
+  endPending = false;
+  sessionHadBoot = false;
+  tripEndStart(tripEnd, millis(), keyOffNow);
+
+  for (uint8_t i = 0; i < preRollCount(preroll); i++) {
+    size_t n = 0;
+    const uint8_t* r = preRollGet(preroll, i, n);
+    if (r) pushRecord(r, n);
+  }
+  preRollClear(preroll);
+  uint8_t rec[LOG_MAX_RECORD];
+  if (bootPending) {                         // why this run started, once, right after the lead-in
+    BootRecord b = {bootReason};
+    size_t n = encodeBoot(b, seq++, millis(), rec, sizeof rec);
+    if (n) { pushRecord(rec, n); bootPending = false; sessionHadBoot = true; }
+  }
+  for (uint8_t i = 0; i < probeN; i++) {     // which PIDs the car supports: in every file, so each one says it
+    size_t n = encodeElm(probeRec[i], seq++, probeT[i], rec, sizeof rec);
+    if (n) pushRecord(rec, n);
+  }
+  for (uint8_t i = 0; i < 2; i++) {          // the latest trouble-code reports, so each file says what the car reported
+    if (!dtcHave[i]) continue;
+    size_t n = encodeDtc(dtcLast[i], seq++, dtcLastT[i], rec, sizeof rec);
+    if (n) pushRecord(rec, n);
+  }
+  if (freezeHave) {
+    size_t n = encodeFreeze(freezeLast, seq++, freezeLastT, rec, sizeof rec);
+    if (n) pushRecord(rec, n);
+  }
+}
+
+// Called every loop: has the SD task told us the drive's file never opened, or that the card was lost or filled up?
+static void serviceSession() {
+  if (!session) return;
+  uint8_t failed = pubFailedSession.load(std::memory_order_acquire);
+  uint8_t opened = pubOpenedSession.load(std::memory_order_acquire);
+  bool over = false;
+  if (failed == sessionId) {
+    over = true;
+    if (sessionHadBoot) bootPending = true;  // the boot record went to a file that never opened: send it with the next one
+  } else if (opened == sessionId && pubState.load(std::memory_order_acquire) != (uint8_t)SdState::LOGGING) {
+    over = true;                             // the file was open and then the card was lost or filled up
+  }
+  if (!over) return;
+  session = false;
+  endPending = false;
+  tripEnded = false;                         // a lost card is not a finished trip
+  triggerReset(trigger);
+  preRollClear(preroll);
+}
+
+// The drive is over: tell the SD task. The END message must not be lost, so it is retried every loop until it fits.
+static void trySendEnd() {
+  uint8_t m[2] = {sessionId, endReason};
+  if (!recRingPush(ring, MSG_END, m, sizeof m)) return;
+  endPending = false;
+  session = false;
+  tripEnded = true;
+  triggerReset(trigger);
+  preRollClear(preroll);
 }
 
 void loggerSetKeyOff(bool keyOff) { keyOffNow = keyOff; }
@@ -346,27 +489,27 @@ void loggerSetBootReason(uint8_t reason) {
 }
 
 bool loggerInit() {
+  recRingInit(ring, ringStore, RING_BYTES);
   bool ok = timedMount();
   sdOnMountResult(health, ok, millis());
   if (ok) bootLog("boot: card mounted, %lu MB free, waiting for movement", (unsigned long)(space.freeBytes >> 20));
   if (!ok) Serial.println("SD: mount failed, will keep retrying");
   else if (spaceIsFull(space)) stopFull();
+  publish();
+  pubBeatMs.store(millis(), std::memory_order_release);
+  // Core 1, same priority as loop(): the two take turns, so a busy card slows the loop a little but never stops it.
+  // (Core 0 would leave the loop a whole core, but its idle task is watched by the watchdog and a long mount would trip it.)
+  if (xTaskCreatePinnedToCore(sdTask, "sdlog", 8192, nullptr, 1, &sdTaskHandle, 1) != pdPASS)
+    Serial.println("SD: could not start the SD task, nothing will be logged");
   return ok;
 }
 
 void loggerUpdate(const GpsFix& fix, GpsStatus st, uint32_t fixCount) {
-  // 1. Card not available: retry with backoff. NOTE: SD.begin() blocks while it waits for a card.
-  if (health.state == SdState::UNMOUNTED && sdShouldRetry(health, millis())) {
-    bool ok = timedMount();
-    sdOnMountResult(health, ok, millis());
-    if (ok) {
-      bootLog("SD: recovered (remount #%lu)", (unsigned long)health.remounts);
-      if (spaceIsFull(space)) stopFull();
-    }
-  }
+  serviceSession();
+  if (endPending) trySendEnd();
 
-  // 2. A new position update arrived: build the record. The sequence number always advances,
-  //    so records lost during an outage show up as a sequence gap in read_trip.py.
+  // A new position update arrived: build the record. The sequence number always advances,
+  // so records lost during an outage show up as a sequence gap in read_trip.py.
   if (fixCount != lastFixCount) {
     lastFixCount = fixCount;
 
@@ -392,9 +535,13 @@ void loggerUpdate(const GpsFix& fix, GpsStatus st, uint32_t fixCount) {
     }
 
     // The drive is over once the car has parked (not in the bench build, where nothing ever moves).
-    if (health.state == SdState::LOGGING && !START_WITHOUT_MOVEMENT) {
+    if (session && !endPending && !START_WITHOUT_MOVEMENT) {
       bool mv = tripIsMoving(good, fix.speedMph, keyOffNow);
-      if (tripEndUpdate(tripEnd, millis(), mv, keyOffNow)) endTrip(keyOffNow ? "parked, key off" : "parked, still 15 min");
+      if (tripEndUpdate(tripEnd, millis(), mv, keyOffNow)) {
+        endReason = keyOffNow ? END_KEY_OFF : END_STILL;
+        endPending = true;
+        trySendEnd();
+      }
     }
 
     uint8_t rec[LOG_MAX_RECORD];
@@ -402,57 +549,33 @@ void loggerUpdate(const GpsFix& fix, GpsStatus st, uint32_t fixCount) {
     if (n) {
       bool moving = START_WITHOUT_MOVEMENT || (good && fix.speedMph > START_SPEED_MPH);
 
-      if (health.state == SdState::LOGGING) {
-        if (used + n > sizeof buf) noteFlush(flushBuf());
-        if (health.state != SdState::LOGGING || used + n > sizeof buf) {
-          dropped++;                         // flush failed and the buffer is still full
-        } else {
-          memcpy(buf + used, rec, n);
-          used += n;
-          pendingRecs++;
-          records++;
-        }
+      if (session) {
+        pushRecord(rec, n);
       } else {
         // No file open. Keep the last few seconds so the start of the drive is not lost.
         preRollPush(preroll, rec, n);
-        if (health.state == SdState::ARMED) {
+        SdState sd = (SdState)pubState.load(std::memory_order_acquire);
+        if (sd == SdState::ARMED) {
           bool go = START_WITHOUT_MOVEMENT ||
                     triggerOnRecord(trigger, good, fix.speedMph);
-          if (go) startTrip(fix);
-        } else if (moving) {
-          dropped++;                         // driving, but no card (UNMOUNTED) or no space (FULL)
+          if (go) startSession(fix);
+        } else if (moving && sd != SdState::LOGGING) {
+          mainDropped++;                     // driving, but no card (UNMOUNTED) or no space (FULL)
         }
       }
     }
   }
-
-  // 3. Flush at least once a second.
-  if (health.state == SdState::LOGGING && used > 0 && millis() - lastFlushMs >= 1000)
-    noteFlush(flushBuf());
-
-  // 4. Every few seconds, right after a flush, close and reopen the file so its directory entry is saved.
-  if (health.state == SdState::LOGGING && used == 0 && sdCommitDue(lastCommitMs, millis())) {
-    if (!commitTripFile() && sdOnFileLost(health, millis())) {
-      writeErrors++;
-      dropCard();                            // the file is gone: release the card and retry the mount
-    }
-  }
 }
 
-// One OBD reading. It goes through the same buffer as the GPS records, so the file stays in the order the
+// One OBD reading. It goes through the same ring as the GPS records, so the file stays in the order the
 // records were made and the sequence numbers cover both kinds.
 void loggerLogElm(const ElmRecord& e, uint32_t tMs) {
   uint8_t rec[LOG_MAX_RECORD];
   size_t n = encodeElm(e, seq++, tMs, rec, sizeof rec);
   if (!n) return;
-  if (health.state == SdState::LOGGING) {
-    if (used + n > sizeof buf) noteFlush(flushBuf());
-    if (health.state != SdState::LOGGING || used + n > sizeof buf) { dropped++; return; }
-    memcpy(buf + used, rec, n);
-    used += n;
-    pendingRecs++;
-    records++;
-  } else if (health.state == SdState::ARMED) {
+  if (session) {
+    pushRecord(rec, n);
+  } else if ((SdState)pubState.load(std::memory_order_acquire) == SdState::ARMED) {
     preRollPush(preroll, rec, n);            // keep the lead-in to the drive, like GPS records
   }
 }
@@ -463,7 +586,7 @@ void loggerLogElm(const ElmRecord& e, uint32_t tMs) {
 void loggerSetProbe(const ElmRecord* recs, const uint32_t* tMs, uint8_t n) {
   probeN = n > PROBE_MAX ? PROBE_MAX : n;
   for (uint8_t i = 0; i < probeN; i++) { probeRec[i] = recs[i]; probeT[i] = tMs[i]; }
-  if (health.state == SdState::LOGGING) {
+  if (session) {
     for (uint8_t i = 0; i < probeN; i++) loggerLogElm(probeRec[i], probeT[i]);
   }
 }
@@ -476,10 +599,10 @@ void loggerLogDtc(const DtcRecord& d, uint32_t tMs) {
   dtcLastT[i] = tMs;
   dtcHave[i] = true;
   if (d.mode == DTC_MODE_STORED) freezeHave = false;    // the snapshot, if there is one, follows this report
-  if (health.state != SdState::LOGGING) return;
+  if (!session) return;
   uint8_t rec[LOG_MAX_RECORD];
   size_t n = encodeDtc(d, seq++, tMs, rec, sizeof rec);
-  if (n) appendLive(rec, n);
+  if (n) pushRecord(rec, n);
 }
 
 void loggerForgetCodes() {
@@ -492,41 +615,58 @@ void loggerLogFreeze(const FreezeRecord& f, uint32_t tMs) {
   freezeLast = f;
   freezeLastT = tMs;
   freezeHave = true;
-  if (health.state != SdState::LOGGING) return;
+  if (!session) return;
   uint8_t rec[LOG_MAX_RECORD];
   size_t n = encodeFreeze(f, seq++, tMs, rec, sizeof rec);
-  if (n) appendLive(rec, n);
+  if (n) pushRecord(rec, n);
 }
 
-// One-second health record. Only written while a file is open (it would crowd the lead-in buffer otherwise).
+// One-second health record. Only written while a drive is in progress (it would crowd the lead-in buffer otherwise).
 void loggerLogHealth(const HealthRecord& h, uint32_t tMs) {
-  if (health.state != SdState::LOGGING) return;
+  if (!session) return;
   uint8_t rec[LOG_MAX_RECORD];
   size_t n = encodeHealth(h, seq++, tMs, rec, sizeof rec);
-  if (n) appendLive(rec, n);
+  if (n) pushRecord(rec, n);
 }
 
 void loggerLogPerf(const PerfRecord& p, uint32_t tMs) {
-  if (health.state != SdState::LOGGING) return;
+  if (!session) return;
   uint8_t rec[LOG_MAX_RECORD];
   size_t n = encodePerf(p, seq++, tMs, rec, sizeof rec);
-  if (n) appendLive(rec, n);
+  if (n) pushRecord(rec, n);
 }
 
-SdState  loggerState()         { return health.state; }
+SdState  loggerState()         { return (SdState)pubState.load(std::memory_order_acquire); }
 bool loggerTripEnded()          { return tripEnded; }
-const char* loggerPath()       { return health.state == SdState::LOGGING ? path : ""; }
-uint32_t loggerRecords()       { return records; }
-uint32_t loggerDropped()       { return dropped; }
-uint32_t loggerWriteErrors()   { return writeErrors; }
-uint32_t loggerRemounts()      { return health.remounts; }
-uint32_t loggerMountFailures() { return health.mountFailures; }
-uint32_t loggerFreeMb()        { return (uint32_t)(space.freeBytes >> 20); }
+// The file name is written by the SD task before it publishes LOGGING, and not changed until the next drive opens.
+const char* loggerPath()       { return loggerState() == SdState::LOGGING ? path : ""; }
+uint32_t loggerRecords()       { return pubRecords.load(std::memory_order_relaxed); }
+uint32_t loggerDropped()       { return mainDropped + pubDropped.load(std::memory_order_relaxed); }
+uint32_t loggerWriteErrors()   { return pubWriteErrors.load(std::memory_order_relaxed); }
+uint32_t loggerRemounts()      { return pubRemounts.load(std::memory_order_relaxed); }
+uint32_t loggerMountFailures() { return pubMountFailures.load(std::memory_order_relaxed); }
+uint32_t loggerFreeMb()        { return pubFreeMb.load(std::memory_order_relaxed); }
 
 Stat loggerFlushTakeWindow() {
+  portENTER_CRITICAL(&statMux);
   Stat out = flushWin;
   statReset(flushWin);
+  portEXIT_CRITICAL(&statMux);
   return out;
 }
-const Stat& loggerFlushTotal() { return flushAll; }
-uint32_t loggerMountMaxUs()    { return mountMaxUs; }
+const Stat& loggerFlushTotal() { return flushAll; }       // read for printing only; a torn read would show one odd number
+uint32_t loggerMountMaxUs()    { return mountMaxUs.load(std::memory_order_relaxed); }
+
+uint32_t loggerQueuePeakTake() {
+  uint32_t p = recRingPeek(ring);
+  recRingResetStats(ring);
+  return p;
+}
+uint32_t loggerQueueBytes()    { return RING_BYTES; }
+// Has the SD task gone silent for SD_TASK_STALE_MS? main_full stops resetting the watchdog if so (see lib/liveness).
+// True if the task never started: a reboot loop would not bring it back and would take the display down with it.
+bool loggerTaskAlive() {
+  if (!sdTaskHandle) return true;
+  return !beatIsStale(millis(), pubBeatMs.load(std::memory_order_acquire), SD_TASK_STALE_MS);
+}
+uint32_t loggerTaskStackFree() { return sdTaskHandle ? (uint32_t)uxTaskGetStackHighWaterMark(sdTaskHandle) : 0; }

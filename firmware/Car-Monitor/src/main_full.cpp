@@ -148,7 +148,14 @@ void setup() {
 }
 
 void loop() {
-  esp_task_wdt_reset();                              // "still alive": must happen at least every WDT_TIMEOUT_S
+  // "Still alive": must happen at least every WDT_TIMEOUT_S. Not done while the SD task is hung (silent for 30 s), so a
+  // hung card task ends in the same restart a hung loop() would get; a merely slow card never does this.
+  if (loggerTaskAlive()) {
+    esp_task_wdt_reset();
+  } else {
+    static bool said = false;
+    if (!said) { said = true; Serial.println("SD task has not answered for 30 s: letting the watchdog restart the board"); }
+  }
   // Loop period, measured the same way as in main.cpp so the two builds can be compared.
   static uint32_t prevStart = 0;
   static uint32_t printUs = 0;
@@ -269,10 +276,11 @@ void loop() {
     pf.loopStackFree = (uint32_t)uxTaskGetStackHighWaterMark(NULL);
     pf.elmStackFree = elmStackFreeBytes();
     loggerLogPerf(pf, now);
-    Serial.printf("perf parts us max: gps %lu logger %lu dash %lu display %lu | gps rx peak %lu/%lu B | stack free: loop %lu elm %lu B\n",
+    Serial.printf("perf parts us max: gps %lu logger %lu dash %lu display %lu | gps rx peak %lu/%lu B | sd queue peak %lu/%lu B | stack free: loop %lu elm %lu sd %lu B\n",
                   (unsigned long)pf.maxGpsUs, (unsigned long)pf.maxLoggerUs, (unsigned long)pf.maxDashUs,
                   (unsigned long)dispWin.maxV, (unsigned long)pf.gpsRxPeak, (unsigned long)GPS_RX_BUFFER_BYTES,
-                  (unsigned long)pf.loopStackFree, (unsigned long)pf.elmStackFree);
+                  (unsigned long)loggerQueuePeakTake(), (unsigned long)loggerQueueBytes(),
+                  (unsigned long)pf.loopStackFree, (unsigned long)pf.elmStackFree, (unsigned long)loggerTaskStackFree());
     statReset(gpsWin);
     statReset(logWin);
     statReset(dashWin);

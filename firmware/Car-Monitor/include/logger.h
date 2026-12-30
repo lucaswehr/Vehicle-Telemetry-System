@@ -57,3 +57,13 @@ uint32_t loggerFreeMb();                 // estimated free space on the card, in
 Stat loggerFlushTakeWindow();            // flush durations since the last call; resets the window
 const Stat& loggerFlushTotal();          // flush durations since boot
 uint32_t loggerMountMaxUs();             // longest single SD.begin()/open attempt since boot
+
+// The SD card runs in its own task (see the comment at the top of logger.cpp); the main loop only queues records.
+// How full the queue between them got, in bytes, since the last call (resets the peak). The queue size is
+// loggerQueueBytes(). A peak near that size means the SD task is falling behind.
+uint32_t loggerQueuePeakTake();
+uint32_t loggerQueueBytes();
+uint32_t loggerTaskStackFree();          // least stack the SD task has had free, in bytes
+// False once the SD task has not completed a pass for 30 s (hung). The main loop then stops resetting the watchdog so the
+// chip reboots and logging starts again in a new file. Always true if the task never started.
+bool loggerTaskAlive();
