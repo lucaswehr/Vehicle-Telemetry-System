@@ -20,7 +20,7 @@ Rule for this README: a feature is only marked done once it works, and every pha
 |---|---|---|
 | 1. Sensors and the ELM327 check | Done | ELM327 talks to the Taurus and GPS works. IMU is last (see below). |
 | 2. Drivers and parsing | Done | NMEA parser with checksums, GPS at 5 Hz. |
-| 3. Task architecture | Partly done | OBD-II runs in its own task; the rest runs in one loop. Timing measured. |
+| 3. Task architecture | In progress | OBD-II runs in its own task. SD card work now runs in its own task too (written and checked in a host simulation, not yet run in the car); the rest runs in one loop. Timing measured on the old design. |
 | 4. Logging and log format | Done (core) | Binary format with CRC, SD logging, Python parser, web trip viewer. |
 | 5. Events and trip data | Partly done | Pre-roll buffer, trip start trigger, fuel estimate. IMU events come last. |
 | 6. Fault handling | Partly done | Task watchdog, reset reason, SD removal tested. More fault tests to do. |
@@ -92,6 +92,7 @@ Code that has only passed the PC tests is described as such in the status table 
 - The car does not report fuel tank level over OBD-II, so the fuel page cannot show it.
 - The OBD-II task is not covered by the watchdog yet.
 - One logger update took 222.7 ms during the Dec 5 drive and I have not found the cause.
+- The SD card was stalling the main loop. Opening a trip file or flushing could take hundreds of milliseconds, and while the loop waited it could not read the GPS. On Dec 23 trip 1, opening the file took 1,072 ms, the GPS receive buffer reached 783 of 1,024 bytes (76%) and about 1.2 s of GPS positions arrived as one catch-up. On Dec 22 and 23, three trips had 3 to 8 seconds in a row of flushes near 350 ms. I do not know why the card does this (card housekeeping is a guess). Every trip still had zero CRC failures and zero dropped records, so no data was lost, but the margin was thinner than the Dec 5 table below suggests. Changes made on Dec 29: the GPS receive buffer is now 4,096 bytes, and all SD card work moved into its own task fed by an 8 KB queue. Both are written and tested in a host simulation with a fake slow card, but **not yet run in the car**, so the stall is not counted as fixed until trips show it (see Phase 3 below). Trips recorded before this change used the 1,024-byte buffer, so `read_trip.py` needs `--gps-buffer 4096` to show the right percentage for new ones.
 
 ## To do next
 
@@ -110,10 +111,12 @@ Not a priority. I will do this after all the other phases are done.
 
 ### Finish Phase 3: Task architecture
 
-- Measure whether splitting the remaining modules into their own tasks actually helps. The Dec 5 numbers do not justify it yet.
-- Only add tasks and queues where the measurements show a benefit.
+- The SD card runs in its own task (`src/logger.cpp`). The main loop encodes records and pushes them into a ring buffer (`lib/recring`, 8 KB, about 15 s of data); the SD task is the only code that touches the card (mount, open, write, flush, close, delete old trips, `boot.log`). The ring is unit-tested natively, including a two-thread test. A host simulation with a fake card checks the whole logger: with every write and open taking 700 ms, the old logger froze the main loop for up to 4.2 s and the new one never waited more than 0.1 ms with nothing lost; a 25 s card freeze filled the queue, the main loop still never waited, and every record was either in the file or counted as dropped.
+- Still to do: run it in the car and compare against the Dec 22, 23 and 26 trips. Compare the longest main-loop pass, the time spent opening the file, the GPS buffer peak (now out of 4,096), the new SD queue peak (printed once a second as "sd queue peak"), SD task stack free, and free heap (the queue and the task stack take about 16 KB of RAM, so expect it to drop from about 75 KB to about 59 KB). Also pull the card mid-trip and plug it back in, and check the SD task does not trip the watchdog.
+- The watchdog only watches `loop()`, and `loop()` no longer waits on the card, so a slow card cannot trip it, but a hung SD task would no longer cause a restart either. To cover that, the SD task writes a heartbeat (the time of its latest pass) and `loop()` stops resetting the watchdog if the heartbeat is more than 30 s old, so the chip restarts about 10 s later and logging resumes in a new file. 30 s is longer than the queue's 15 s cushion and 27 times the worst stall measured. The stale-heartbeat rule is `lib/liveness` with native tests (including clock wraparound and a heartbeat stored a moment after the clock was read); the host simulation checks that a slow card stays "alive" and a hung task goes stale. Not yet run on the chip.
+- Only add more tasks where the measurements show a benefit. Display and GPS stay in the loop for now.
 
-**Done when:** I can show before and after jitter numbers for any change.
+**Done when:** I can show before and after jitter numbers for the SD task, from real trips.
 
 ### Finish Phase 4: Power-cut test
 
